@@ -1,12 +1,31 @@
-# Reverse of Power
+# KIP Bridge
 
-Android app, plus a Windows bridge so a phone browser can be the controller. The bridge lives in `companion/`. Build the portable folder with `cd companion` and `npm run package:win`. PlayStation play through that bridge is unverified until you test it on your own console. The Android app below is the original client.
+A Windows bridge and a mobile web controller for the PlayStation PlayLink party quiz **Knowledge is Power**. Players use the browser on their phone. The PC bridge speaks the game's UDP protocol to the console.
+
+**[Download KIP-Bridge for Windows](https://github.com/stasiron/kip-bridge/releases/latest)** (portable zip, no Node.js needed). Setup, firewall ports and developer commands: [`companion/README.md`](companion/README.md).
+
+> **Status:** play on a real PS4 or PS5 has not been tested yet. Automated tests run against captured packets and a console simulator.
+
+### What this repository adds
+
+- `companion/bridge/`: PlayLink UDP session, HTTP and WebSocket API, and a host page with a join code and QR code.
+- `companion/web/`: the mobile browser controller.
+- `companion/e2e/`: Playwright tests (Chromium and WebKit) against a console simulator, plus a smoke test of the packaged `.exe`.
+- Signed, opt-in updates from GitHub Releases (`companion/docs/updates.md`).
+
+### Based on Reverse of Power
+
+The protocol work and the Android app in this repository come from **[Reverse of Power](https://github.com/synchrone/reverse-of-power)** by its original authors (GPL-3.0), snapshot of commit `e9543047`. The bridge reimplements the client side for a browser and does not change the upstream Kotlin sources. See [`companion/NOTICE`](companion/NOTICE). The rest of this README describes that upstream Android app.
+
+---
+
+## Upstream Android app: Reverse of Power
 
 **Reverse of Power** is a free, open-source Android app that turns your phone or tablet into a controller for the PlayStation "PlayLink" party quiz games — an unofficial, community-built replacement for the original companion app, so the games stay playable now that the official app is no longer maintained.
 
 It speaks the game's local-network protocol directly: point it at a retail copy running on a stock PS4 or PS5 on the same Wi-Fi, and play exactly as the creators intended — pick categories, race through fastest-finger trivia, link and sort answers, and sabotage your friends with power plays.
 
-## Compatibility
+### Compatibility
 
 Reverse of Power works with the retail party quiz title **Knowledge is Power** and its sequel **Knowledge is Power: Decades** (Decades support is a work in progress). You need a legitimately purchased copy of the game running on your own console — this app only stands in for the phone controller; it is not the game and contains none of the game.
 
@@ -14,7 +33,7 @@ Reverse of Power works with the retail party quiz title **Knowledge is Power** a
 - Android 8.0+
 - Phone/tablet and console on the same Wi-Fi network
 
-## Features
+### Features
 
 - **Full game support** — trivia, linking, sorting, category selection, and power plays
 - **Power-play effects** — freeze, bombs, munchers, gloop, and Double Trouble combinations
@@ -22,15 +41,15 @@ Reverse of Power works with the retail party quiz title **Knowledge is Power** a
 - **Auto-discovery** — finds your console on the local network automatically
 - **Mid-game reconnect** — rejoin a game in progress
 
-## Getting Started
+### Getting Started
 
-[**Download the latest APK**](https://github.com/synchrone/reverse-of-power/releases/latest/download/app-release.apk) or see all versions on the [Releases](../../releases) page. You can also build from source with `./gradlew assembleDebug`.
+[**Download the latest APK**](https://github.com/synchrone/reverse-of-power/releases/latest/download/app-release.apk) or see all versions on the [upstream Releases](https://github.com/synchrone/reverse-of-power/releases) page. You can also build from source with `./gradlew assembleDebug`.
 
 1. Install the APK on your Android device.
 2. Start the game on your PS4 or PS5.
 3. Open Reverse of Power on the same Wi-Fi network — it discovers the console automatically and connects.
 
-## Known Limitations
+### Known Limitations
 
 The original companion app shipped proprietary assets that cannot be redistributed, and this project deliberately ships none of them. The following are missing but don't prevent gameplay:
 
@@ -39,9 +58,9 @@ The original companion app shipped proprietary assets that cannot be redistribut
 
 Some less common power-play types may not have full visual effects yet. The game handles this gracefully — unrecognized power plays show a generic icon and the round continues normally.
 
-## Contributing
+### Contributing
 
-Contributions are welcome — bug fixes, new features, or protocol documentation. Feel free to open an issue or pull request. Protocol notes and network captures live in the `docs/` directory.
+For the Android app and protocol research, contribute upstream at [synchrone/reverse-of-power](https://github.com/synchrone/reverse-of-power). Issues and pull requests about the Windows bridge are welcome here. Protocol notes and network captures live in the `docs/` directory.
 
 ## License
 
@@ -49,4 +68,4 @@ GPLv3 — see [LICENSE](LICENSE) for details.
 
 ## Disclaimer
 
-Reverse of Power is an independent, fan-made project with **no affiliation with, sponsorship by, or endorsement from Sony Interactive Entertainment or Wish Studios**. "Knowledge is Power" and "Knowledge is Power: Decades" are trademarks of Sony Interactive Entertainment, used here only to identify the games this app is compatible with; all trademarks are the property of their respective owners. The project bundles none of the games' assets and exists solely to keep a purchased game playable for the small community of fans who still love it.
+KIP Bridge and Reverse of Power are independent, fan-made projects with **no affiliation with, sponsorship by, or endorsement from Sony Interactive Entertainment or Wish Studios**. "Knowledge is Power" and "Knowledge is Power: Decades" are trademarks of Sony Interactive Entertainment, used here only to identify the games this app is compatible with; all trademarks are the property of their respective owners. The project bundles none of the games' assets and exists solely to keep a purchased game playable for the small community of fans who still love it.
