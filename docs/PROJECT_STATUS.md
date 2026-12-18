@@ -55,7 +55,7 @@ Node v24.15.0, from `companion/`. Counts are in `docs/TEST_RESULTS.md`.
 - No hardware pass. Device model `KIP Browser Bridge` and OS `Node.js <version>` are unproven.
 - `FactCount` 63, Decades time sync, holding-screen type 8, quiz actions 15/29/30, and the 8-byte pre-ack datagram are documented limits, not silent fixes.
 - Two iPhones need two host IPv4 addresses. A console has not confirmed that layout. The program does not add addresses without consent.
-- Updater stays `not_configured` until a public release repo and signing key are set. No live GitHub update was verified here.
+- Updater defaults to `stasiron/kip-bridge`. Live check/download/apply-to-temp-dir verified for v1.0.3. Full WinForms Install&Restart click-through still a manual check. Publisher key must stay in LocalAppData / env (not git).
 - `.pcapng` files are gitignored and are not in this tree. `tshark` replay was not run.
 - No ESLint config. `npm run lint` is `tsc --noEmit`.
 - Android Gradle tests were not run.

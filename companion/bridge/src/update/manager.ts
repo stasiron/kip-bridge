@@ -11,6 +11,7 @@ import {
   type AvailableUpdate,
   type GithubFetchOptions,
 } from "./github.ts";
+import { isNewerVersion } from "./semver.ts";
 import {
   assertPackageMatchesManifest,
   canonicalManifestJson,
@@ -254,14 +255,29 @@ export class UpdateManager {
       this.state = "error";
       return this.status();
     }
+    if (!isNewerVersion(this.manifest.version, this.currentVersion)) {
+      this.error = `refusing non-upgrade ${this.currentVersion} -> ${this.manifest.version}`;
+      this.state = "error";
+      return this.status();
+    }
+    const applyJs = path.join(this.installDir, "update-apply.cjs");
+    if (!fs.existsSync(applyJs)) {
+      this.error = "update-apply.cjs missing from install directory; refusing to restart.";
+      this.state = "error";
+      return this.status();
+    }
     this.busy = true;
     this.state = "installing";
     this.error = undefined;
     try {
+      // Re-hash the staged zip immediately before arming apply.
+      const onDisk = fs.readFileSync(this.packagePath);
+      assertPackageMatchesManifest(onDisk, this.manifest);
       const pendingPath = path.join(this.installDir, "update-pending.json");
       const pending = {
         version: this.manifest.version,
         packagePath: this.packagePath,
+        sha256: this.manifest.sha256,
         installDir: this.installDir,
         createdAt: new Date().toISOString(),
         pid: process.pid,
@@ -301,15 +317,16 @@ function readUpdateConfigFile(installDir: string): {
 function defaultRequestRestart(pendingPath: string): void {
   const applyJs = path.join(path.dirname(pendingPath), "update-apply.cjs");
   const nodePath = process.execPath;
-  if (fs.existsSync(applyJs)) {
-    const child = spawn(nodePath, [applyJs, pendingPath], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      cwd: path.dirname(pendingPath),
-    });
-    child.unref();
+  if (!fs.existsSync(applyJs)) {
+    throw new Error(`update-apply.cjs missing at ${applyJs}`);
   }
+  const child = spawn(nodePath, [applyJs, pendingPath], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    cwd: path.dirname(pendingPath),
+  });
+  child.unref();
   console.log(`[update] install armed (${pendingPath}). Restarting to apply.`);
   setTimeout(() => process.exit(42), 250);
 }

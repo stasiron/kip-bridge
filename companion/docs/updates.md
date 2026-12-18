@@ -5,62 +5,92 @@ Updates are optional and never download or install without an explicit click on 
 ## What ships in the client
 
 - Embedded semver (`APP_VERSION` in `bridge/src/update/config.ts`, also `VERSION.txt` in the Windows folder).
-- An ed25519 **public** key used to verify release manifests.
+- An ed25519 **public** key used to verify release manifests (also copied into `update-config.json`).
 - `update-apply.cjs`, run only after the user confirms install and no PlayLink session is active.
 
-The client does **not** contain a GitHub personal access token. Public repositories work with anonymous API calls. Private repositories need a token only on a publisher-controlled machine (or a release proxy you host). Do not embed a PAT in the zip.
+The client does **not** contain a GitHub personal access token. Public repositories work with anonymous API calls.
 
-## Configure the release repository
+Default release repo: `stasiron/kip-bridge`.
 
-Default release repo is `stasiron/kip-bridge`. Override with:
+## Signing-key continuity (v1.0.3 fielded clients)
 
-```text
-KIP_UPDATE_OWNER=your-github-user
-KIP_UPDATE_REPO=your-repo
-```
+Fielded `v1.0.3` clients embed public key fingerprint `d14ca5e0d2d89a4c` (SHA-256 of SPKI DER, first 16 hex chars).
 
-Bake overrides into a package with the same env vars when running `npm run package:win`. They are written to `update-config.json`. Runtime also reads those env vars.
+Only signatures from the matching private key will verify. **Do not generate a new key and ship it in a patch** unless you also ship a migration that trusts both keys (requires an explicit product decision).
 
-## Publisher signing key
+### Where the private key must live
 
-Generate an ed25519 key pair once. Keep the private key in CI secrets only.
+| Location | Status |
+| --- | --- |
+| Git repository | **Forbidden** |
+| Chat / logs / CI stdout | **Forbidden** |
+| `%LOCALAPPDATA%\KIP-Bridge-Publisher\update-signing-key.pkcs8.b64` | Preferred on the publisher PC |
+| Env `KIP_UPDATE_PRIVATE_KEY_PKCS8_B64` | OK for one signing session |
+| GitHub Actions secret `KIP_UPDATE_PRIVATE_KEY_PKCS8_B64` | Optional; set only with explicit approval |
+
+Persist from a shell that already has the env var (never prints the key):
 
 ```bash
-node -e "const {generateKeyPairSync}=require('crypto'); const k=generateKeyPairSync('ed25519'); console.log(k.publicKey.export({type:'spki',format:'der'}).toString('base64')); console.log(k.privateKey.export({type:'pkcs8',format:'der'}).toString('base64'));"
+cd companion
+node scripts/persist-update-key.mjs
+# optional, only when you approve storing in GitHub Actions:
+# node scripts/persist-update-key.mjs --github-secret
 ```
 
-Put the public SPKI base64 into `UPDATE_PUBLIC_KEY_SPKI_B64` (or `KIP_UPDATE_PUBLIC_KEY_SPKI_B64` at package time). Store the private PKCS8 base64 as `KIP_UPDATE_PRIVATE_KEY_PKCS8_B64` for signing. Never commit the private key.
+`sign-release.mjs` loads LocalAppData when the env var is unset, and refuses keys that do not match the embedded public key.
 
-## Publish a release (manual; do not automate from this agent)
+### If the private key is lost
+
+Existing installs will reject any newly signed manifests. Safe migration options (all need operator approval):
+
+1. Recover the original private key from the publisher machine / password manager.
+2. Publish a **manual** download notice (README / release text) while building a new client that embeds a new public key as `v1.0.4+`, knowing `v1.0.3` auto-update stops working.
+3. Dual-trust migration (code change): ship a build that accepts old **or** new public keys, release that build as a forced manual upgrade first, then rotate.
+
+Never silently replace the embedded public key and expect old clients to update.
+
+## Publish a release (manual)
 
 1. Bump `APP_VERSION` in `bridge/src/update/config.ts`.
-2. From `companion/`: `npm run package:win` (optionally with `KIP_BRIDGE_VERSION`, `KIP_UPDATE_OWNER`, `KIP_UPDATE_REPO`).
-3. Sign the zip:
+2. From `companion/`: `npm run package:win`.
+3. Sign:
 
 ```bash
-set KIP_UPDATE_PRIVATE_KEY_PKCS8_B64=...
-node scripts/sign-release.mjs --zip release/KIP-Bridge-windows.zip --version 1.0.3 --out release/
+node scripts/sign-release.mjs --zip release/KIP-Bridge-windows.zip --version X.Y.Z --out release/
 ```
 
-4. Create a GitHub **Release** (not a draft, not a prerelease) tagged `v1.0.3`.
-5. Upload these three assets with exact names:
-   - `KIP-Bridge-windows-v1.0.3.zip`
-   - `KIP-Bridge-v1.0.3.manifest.json`
-   - `KIP-Bridge-v1.0.3.manifest.json.sig`
-
-A checksum alone next to the zip is not enough. The client requires the ed25519 signature over the canonical manifest, then checks the zip sha256 from that trusted manifest.
+4. Create a GitHub **Release** (not draft, not prerelease) tagged `vX.Y.Z`.
+5. Upload exactly:
+   - `KIP-Bridge-windows-vX.Y.Z.zip`
+   - `KIP-Bridge-vX.Y.Z.manifest.json`
+   - `KIP-Bridge-vX.Y.Z.manifest.json.sig`
 
 ## Client behaviour
 
 1. Startup may check GitHub in the background. Failures are silent for play.
 2. Newer stable release → host page offers **Update Now** / **Later**.
-3. **Later** closes the prompt; no download. Next launch may check again.
-4. **Update Now** downloads the manifest, verifies the signature, downloads the zip, verifies sha256.
-5. **Install & Restart** runs only when `sessions.active === 0`. Otherwise the UI says the update is waiting.
-6. Install writes `update-pending.json`, spawns `update-apply.cjs`, and exits the bridge process so files can be replaced.
+3. **Later** closes the prompt; no download.
+4. **Update Now** downloads manifest, verifies ed25519 signature, downloads zip, verifies sha256, stages files.
+5. **Install & Restart** only when `sessions.active === 0`. Writes `update-pending.json` (includes sha256), spawns `update-apply.cjs`, exits.
+6. Apply re-hashes the zip, refuses non-upgrades, backs up the install, copies, verifies `VERSION.txt`, restores backup on failure, writes `update-result.json`.
+
+States: `available` → `downloading` → `ready` (verified+staged) → `waiting_for_sessions` / `installing` → apply → **running** (new `VERSION.txt`).
+
+## Checklist for v1.0.4+
+
+- [ ] Publisher private key available (LocalAppData or env); `persist-update-key` fingerprint matches embedded key
+- [ ] Bump `APP_VERSION` to the new semver
+- [ ] `npm test` and `npm run verify` pass
+- [ ] `npm run package:win`
+- [ ] Confirm `release/KIP-Bridge/VERSION.txt` and `update-config.json` (owner/repo/publicKey)
+- [ ] `node scripts/sign-release.mjs --version X.Y.Z`
+- [ ] Confirm three asset filenames match the table above
+- [ ] Create GitHub Release (stable) and upload three assets — do not publish from an agent unless asked
+- [ ] Smoke: older client check → available; download → ready; install with no sessions; new process reports new version and `up_to_date`
+- [ ] Confirm PlayStation hardware status remains UNVERIFIED unless `real-device-test.md` says PASS
 
 ## Limits
 
-- Simulator and unit tests are not a real GitHub update proof.
-- Downgrade is refused (`isNewerVersion`).
-- One PlayLink player still needs one host IPv4 + UDP 9060; updates do not change that.
+- Simulator / unit / temp-dir apply tests are not a PlayStation result.
+- Full WinForms UI click-through of Install & Restart may still need a manual pass on a real desktop session.
+- Downgrade is refused (`isNewerVersion` in manager and apply).

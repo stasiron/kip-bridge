@@ -76,16 +76,15 @@ fs.copyFileSync(process.execPath, path.join(outDir, "node.exe"));
 fs.copyFileSync(path.join(root, "LICENSE"), path.join(outDir, "LICENSE"));
 fs.copyFileSync(path.join(root, "NOTICE"), path.join(outDir, "NOTICE"));
 fs.copyFileSync(path.join(root, "scripts", "update-apply.cjs"), path.join(outDir, "update-apply.cjs"));
-fs.writeFileSync(
-  path.join(outDir, "VERSION.txt"),
-  `${process.env.KIP_BRIDGE_VERSION ?? "1.0.2"}\n`,
-  "utf8",
-);
-const updateOwner = process.env.KIP_UPDATE_OWNER ?? "";
-const updateRepo = process.env.KIP_UPDATE_REPO ?? "";
+const DEFAULT_PUBLIC_KEY_SPKI_B64 = "MCowBQYDK2VwAyEA9og+hVv0IPxdtjSigTaeUL5m3yEl5wbv36rReh2TySw=";
+const packageVersion = process.env.KIP_BRIDGE_VERSION ?? "1.0.3";
+fs.writeFileSync(path.join(outDir, "VERSION.txt"), `${packageVersion}\n`, "utf8");
+const updateOwner = process.env.KIP_UPDATE_OWNER ?? "stasiron";
+const updateRepo = process.env.KIP_UPDATE_REPO ?? "kip-bridge";
+const publicKeySpkiB64 = process.env.KIP_UPDATE_PUBLIC_KEY_SPKI_B64 ?? DEFAULT_PUBLIC_KEY_SPKI_B64;
 fs.writeFileSync(
   path.join(outDir, "update-config.json"),
-  `${JSON.stringify({ owner: updateOwner, repo: updateRepo, publicKeySpkiB64: process.env.KIP_UPDATE_PUBLIC_KEY_SPKI_B64 ?? null }, null, 2)}\n`,
+  `${JSON.stringify({ owner: updateOwner, repo: updateRepo, publicKeySpkiB64 }, null, 2)}\n`,
   "utf8",
 );
 
