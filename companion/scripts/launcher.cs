@@ -370,10 +370,38 @@ sealed class MainForm : Form
             }
             try { proc.Dispose(); } catch { /* ignore */ }
         }
+        // taskkill /F gives the bridge no chance to drop its extra addresses.
+        RunSlotTask("RemoveSlots");
         startButton.Enabled = true;
         stopButton.Enabled = false;
         statusLabel.Text = status;
         AppendLog(status);
+    }
+
+    /// <summary>
+    /// Runs one of the installer's \KIP-Bridge\* scheduled tasks without a window.
+    /// Silently does nothing when the task is missing (zip install, no admin step).
+    /// </summary>
+    static void RunSlotTask(string name)
+    {
+        try
+        {
+            var run = new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "schtasks.exe"),
+                Arguments = "/Run /TN \"\\KIP-Bridge\\" + name + "\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using (var p = Process.Start(run))
+            {
+                if (p != null) p.WaitForExit(5000);
+            }
+        }
+        catch
+        {
+            // ignored: no task, no schtasks, nothing to clean up
+        }
     }
 
     static void KillTree(int pid)

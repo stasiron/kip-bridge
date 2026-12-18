@@ -90,3 +90,9 @@ node_modules/
 .next/
 companion/release/
 _reference/*.zip
+
+# Secrets (never commit)
+.env
+.env.*
+*.pem
+*.key
