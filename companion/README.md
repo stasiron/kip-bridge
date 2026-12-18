@@ -2,7 +2,7 @@
 
 ## Instalacja
 
-**Sposób 1 (zalecany).** Pobierz `KIP-Bridge-Setup.exe` z https://github.com/stasiron/kip-bridge/releases/latest i uruchom go. Jeśli pojawi się SmartScreen, kliknij „Więcej informacji”, potem „Uruchom mimo to”. Zgódź się na okno administratora: jest potrzebne do zapory i do obsługi kilku telefonów naraz.
+**Sposób 1 (zalecany).** Pobierz [`KIP-Bridge-Setup.exe`](https://github.com/stasiron/kip-bridge/releases/latest/download/KIP-Bridge-Setup.exe) i uruchom go. Jeśli pojawi się SmartScreen, kliknij „Więcej informacji”, potem „Uruchom mimo to”. Zgódź się na okno administratora: jest potrzebne do zapory i do obsługi kilku telefonów naraz.
 
 **Sposób 2.** Wklej w PowerShell:
 
