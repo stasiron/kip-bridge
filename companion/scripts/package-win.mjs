@@ -109,7 +109,9 @@ GPL-3.0-only. Nie jest powiązany z Sony Interactive Entertainment ani Wish Stud
 
 Gra na prawdziwej PlayStation jest UNVERIFIED, dopóki sam tego nie sprawdzisz.
 
-Start (bez programowania)
+Zalecane: uruchom KIP-Bridge-Setup.exe (instalator z GitHub Releases). Tylko on pozwala grać na kilku telefonach naraz — wersja z samego zipa obsługuje jeden telefon. Jeśli SmartScreen ostrzeże: "Więcej informacji" -> "Uruchom mimo to".
+
+Start z zipa (bez instalatora, jeden telefon)
 1. Rozpakuj cały folder. Nie wyciągaj samego pliku exe.
 2. Kliknij dwukrotnie KIP-Bridge.exe. Nie instaluj Node.js.
 3. Okno pokaże kod. Przeglądarka otworzy stronę z QR (http://127.0.0.1:8787/host).
@@ -118,12 +120,12 @@ Start (bez programowania)
 6. Na telefonie wpisz kod i IP PlayStation (albo Discover).
 7. Wyłącz: przycisk Wyłącz albo zamknij okno mostu. Port UDP 9060 otwiera się dopiero po poprawnym dołączeniu.
 
-Jeden adres IPv4 na PC = jeden gracz w przeglądarce. Drugi telefon wymaga drugiego adresu IPv4 na PC. Ten program nie zmienia ustawień sieci Windows.
+Jeden adres IPv4 na PC = jeden gracz w przeglądarce. Instalator dodaje dodatkowe, tymczasowe adresy (do 6 graczy); znikają po restarcie i po przycisku Wyłącz. Wersja z samego zipa niczego w sieci Windows nie zmienia.
 
 Aktualizacje: strona hosta (Check for Updates). Pobieranie tylko po Update Now. Wymaga publicznego GitHub Release z podpisanym manifestem — patrz companion/docs/updates.md.
 
 English
-Double-click KIP-Bridge.exe. Allow Private networks if Windows asks. Read the join code in the app or on http://127.0.0.1:8787/host. Press Wyłącz (Stop) or close the window to stop.
+Recommended: run KIP-Bridge-Setup.exe (needed for more than one phone; SmartScreen: More info -> Run anyway). Or double-click KIP-Bridge.exe from the zip (one phone). Allow Private networks if Windows asks. Read the join code in the app or on http://127.0.0.1:8787/host. Press Wyłącz (Stop) or close the window to stop.
 Updates never download until you confirm on the host page.
 
 Source for this build is the companion directory in the project that created the zip, plus Reverse of Power commit e9543047cd73cd93e1cbc59313a91f0f2c0f68cc (${repoRoot}).
@@ -132,11 +134,28 @@ The private node.exe runtime is covered by NODE-LICENSE.txt.
 fs.writeFileSync(path.join(outDir, "README.txt"), readme, "utf8");
 
 if (fs.existsSync(zipPath)) fs.rmSync(zipPath);
-run("powershell.exe", [
-  "-NoProfile",
-  "-Command",
-  `Compress-Archive -LiteralPath '${outDir}' -DestinationPath '${zipPath}' -Force`,
+// tar.exe writes '/' separators; PowerShell 5.1 Compress-Archive writes '\', which breaks other unzippers.
+run(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"), [
+  "-a", "-c", "-f", zipPath, "-C", path.join(root, "release"), "KIP-Bridge",
 ], root);
+
+console.log("Compiling KIP-Bridge-Setup.exe...");
+const installerDir = path.join(root, "scripts", "installer");
+const setupExe = path.join(root, "release", "KIP-Bridge-Setup.exe");
+run(csc, [
+  "/nologo",
+  "/target:winexe",
+  "/r:System.Windows.Forms.dll",
+  "/r:System.Drawing.dll",
+  "/r:System.IO.Compression.dll",
+  "/r:System.IO.Compression.FileSystem.dll",
+  `/resource:${zipPath},KIP-Bridge-windows.zip`,
+  `/resource:${path.join(installerDir, "kip-net.ps1")},kip-net.ps1`,
+  `/resource:${path.join(installerDir, "uninstall.ps1")},uninstall.ps1`,
+  `/out:${setupExe}`,
+  path.join(installerDir, "setup.cs"),
+], root);
+fs.copyFileSync(path.join(installerDir, "install.ps1"), path.join(root, "release", "install.ps1"));
 
 const exe = fs.statSync(path.join(outDir, "KIP-Bridge.exe"));
 const zip = fs.statSync(zipPath);
