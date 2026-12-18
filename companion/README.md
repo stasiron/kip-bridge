@@ -1,5 +1,23 @@
 # Knowledge Is Power browser companion
 
+## Instalacja
+
+**Sposób 1 (zalecany).** Pobierz `KIP-Bridge-Setup.exe` z https://github.com/stasiron/kip-bridge/releases/latest i uruchom go. Jeśli pojawi się SmartScreen, kliknij „Więcej informacji”, potem „Uruchom mimo to”. Zgódź się na okno administratora: jest potrzebne do zapory i do obsługi kilku telefonów naraz.
+
+**Sposób 2.** Wklej w PowerShell:
+
+```powershell
+irm https://github.com/stasiron/kip-bridge/releases/latest/download/install.ps1 | iex
+```
+
+Potem uruchom skrót „KIP Bridge” (Pulpit lub Menu Start). Telefony skanują kod QR. Każdy kolejny telefon dostaje miejsce automatycznie, do 6 graczy.
+
+**Gdy coś nie działa**
+
+- Komputer i konsola muszą być w tej samej sieci. Sieć dla gości zwykle nie działa.
+- Kilka telefonów działa tylko po instalacji przez Setup.exe. Wersja zip obsługuje jeden telefon.
+- Gra na prawdziwej PS4/PS5 jest nadal UNVERIFIED (nie sprawdzona na sprzęcie).
+
 A Windows program and a mobile web page for the original **Knowledge is Power** PlayLink game. The phone never speaks UDP. The PC bridge does.
 
 **A real PS4 or PS5 has not been tested with this bridge.** Automated tests use captured fixtures and a simulator. Do not treat a green test run as console compatibility.

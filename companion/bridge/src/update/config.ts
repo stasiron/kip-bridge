@@ -7,7 +7,7 @@
  */
 
 /** Semver of this build. Bump when packaging a release. */
-export const APP_VERSION = "1.0.3";
+export const APP_VERSION = "1.0.4";
 
 export const DEFAULT_UPDATE_OWNER = process.env.KIP_UPDATE_OWNER ?? "stasiron";
 export const DEFAULT_UPDATE_REPO = process.env.KIP_UPDATE_REPO ?? "kip-bridge";

@@ -1,6 +1,6 @@
 # Project status
 
-Date: 2026-10-21. This file records what is in the tree. It does not replace `companion/docs/verification.md`. Exact command output is in `docs/TEST_RESULTS.md`.
+Date: 2026-12-18. This file records what is in the tree. It does not replace `companion/docs/verification.md`. Exact command output is in `docs/TEST_RESULTS.md`.
 
 ## What this workspace is
 
@@ -32,6 +32,8 @@ This phase did not install an Android SDK or run `./gradlew test`. The tree was 
 | QR code | Drawn by the bridge (`bridge/src/qr.ts`). Dev console still prints an ASCII QR. The packaged app opens `GET /host` (SVG QR + join code) in the browser. |
 | Endpoint pool | Refreshed on join/status. RFC1918 only for PlayLink (APIPA skipped). Prefers the phone’s HTTP address and console /24. Bind failures try the next address. |
 | Opt-in updater | Host page only. Signed GitHub Release manifests (ed25519). No download without **Update Now**. Needs `KIP_UPDATE_OWNER`/`REPO`. See `companion/docs/updates.md`. |
+| Several phones (v1.0.4) | Endpoint pool keeps only the console's subnet and skips virtual adapters. When full, the bridge asks the `\KIP-Bridge\AddSlot` task (`scripts/installer/kip-net.ps1`) for a temporary extra IPv4, up to 6 players. Needs the installer. Unit-tested with a fake provisioner; real Install/AddSlot with UAC not run. |
+| Installer (v1.0.4) | `KIP-Bridge-Setup.exe` (per-user install, shortcuts, firewall rule, uninstaller) and `install.ps1`, built by `npm run package:win`. Checked by `npm run test:setup` with `--no-system`. Unsigned. |
 | Real PS4/PS5 | Not tested. Status is UNVERIFIED. |
 
 `web/vercel.json` can host the same static export as instructions. `HomeClient` shows the controller only when `/api/status` is the bridge. A public page cannot play.
@@ -42,19 +44,21 @@ Node v24.15.0, from `companion/`. Counts are in `docs/TEST_RESULTS.md`.
 
 | Command | Result |
 | --- | --- |
-| `npm test` | 39 passed, 0 failed |
+| `npm test` | 48 passed, 0 failed |
 | `npm run typecheck` | Passed inside `npm run verify` |
 | `npx playwright test` | 20 passed, 0 failed (Chromium and WebKit, 27.8s) |
 | `npm run package:win` | Wrote `companion/release/KIP-Bridge/` and `KIP-Bridge-windows.zip` |
+| `npm run test:setup` | Setup.exe (`--quiet --no-system --no-shortcuts`) installed to a temp dir, bridge answered, 50 zip entries use `/` |
 | `npm run test:exe` | WinForms exe served `/`, `/host`, and `/api/status`. UDP 9060 stayed free. Restart passed |
 
-`npm run verify` passed on this tree: 39 unit tests, 20 Playwright tests, and the development-server smoke. It does not start `KIP-Bridge.exe`. `npm run test:exe` did.
+`npm run verify` passed on this tree: 48 unit tests, 20 Playwright tests, and the development-server smoke. It does not start `KIP-Bridge.exe`. `npm run test:exe` did.
 
 ## Not done, and not treated as broken tests
 
 - No hardware pass. Device model `KIP Browser Bridge` and OS `Node.js <version>` are unproven.
 - `FactCount` 63, Decades time sync, holding-screen type 8, quiz actions 15/29/30, and the 8-byte pre-ack datagram are documented limits, not silent fixes.
-- Two iPhones need two host IPv4 addresses. A console has not confirmed that layout. The program does not add addresses without consent.
+- Two or more phones need extra host IPv4 addresses. The installer adds them on demand, but no console has confirmed that layout, and the elevated install (UAC, scheduled tasks, firewall rule) has not been exercised on a real PC.
+- `KIP-Bridge-Setup.exe` is unsigned, so SmartScreen warns.
 - Updater defaults to `stasiron/kip-bridge`. Live check/download/apply-to-temp-dir verified for v1.0.3. Full WinForms Install&Restart click-through still a manual check. Publisher key must stay in LocalAppData / env (not git).
 - `.pcapng` files are gitignored and are not in this tree. `tshark` replay was not run.
 - No ESLint config. `npm run lint` is `tsc --noEmit`.
