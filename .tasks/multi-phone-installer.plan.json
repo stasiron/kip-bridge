@@ -1,7 +1,7 @@
 {
   "version": 1,
   "title": "Wielu telefonów naraz + instalator jednym plikiem (v1.0.4)",
-  "status": "ready",
+  "status": "in_progress",
   "targetBranch": "feat/multi-phone-installer",
   "goal": "Drugi i kolejny telefon nie mogą dołączyć, bo konsola odpowiada na IP:9060, a PC ma jeden prawdziwy adres LAN (drugi telefon dostaje martwy adres WSL 172.26.224.1). Most ma odrzucać wirtualne karty i na żądanie dodawać tymczasowe adresy IPv4 (do 5 dodatkowych = 6 graczy) przez zadanie harmonogramu zainstalowane z uprawnieniami admina, bez kolejnych okienek UAC. Do tego KIP-Bridge-Setup.exe z GitHub Releases (jeden plik, dla osoby nietechnicznej): instalacja per-user, skróty, reguły zapory, deinstalator, plus polecenie PowerShell. Wydanie v1.0.4.",
   "steps": [
@@ -25,7 +25,9 @@
         "companion/docs/multiplayer.md"
       ],
       "verify": "cd companion && npm test && npm run typecheck",
-      "skills": ["lean-build"],
+      "skills": [
+        "lean-build"
+      ],
       "done": true
     },
     {
@@ -40,7 +42,9 @@
         "companion/scripts/launcher.cs"
       ],
       "verify": "powershell -NoProfile -ExecutionPolicy Bypass -File companion/scripts/installer/kip-net.ps1 -Action SelfTest",
-      "skills": ["security-pre-merge-audit"],
+      "skills": [
+        "security-pre-merge-audit"
+      ],
       "done": true
     },
     {
@@ -49,7 +53,9 @@
       "task": "Repo: companion/. Zbuduj instalator jednym plikiem dla osoby nietechnicznej. Bez nowych narzędzi: kompilator C# z .NET Framework (`C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`), tak jak dziś launcher w companion/scripts/package-win.mjs.\n\n1) companion/scripts/installer/setup.cs – WinForms, teksty po polsku (prosto: tytuł, jedno zdanie, przycisk 'Zainstaluj', pasek/etykieta postępu, na końcu 'Gotowe' z zaznaczonym 'Uruchom teraz'). Zasoby osadzone (csc /resource): `KIP-Bridge-windows.zip` (folder KIP-Bridge z package-win) i `kip-net.ps1` (companion/scripts/installer/kip-net.ps1, kontrakt w kroku 2). Manifest asInvoker. Przebieg:\n   a) instalacja per-user do `%LOCALAPPDATA%\\Programs\\KIP-Bridge` (tam działa też auto-aktualizacja). Jeśli KIP-Bridge.exe/node.exe z tego folderu działa – zamknij je (najpierw grzecznie, potem kill). Rozpakuj zip (System.IO.Compression.ZipFile, ref System.IO.Compression.FileSystem.dll), zawartość podfolderu KIP-Bridge trafia bezpośrednio do folderu instalacji (nadpisz). Zachowaj ewentualny .kip-update-backup? – nie, usuń.\n   b) skopiuj kip-net.ps1 i wygenerowany uninstall.ps1 do folderu instalacji.\n   c) skróty 'KIP Bridge' w Menu Start (Programs) i na Pulpicie do KIP-Bridge.exe (WScript.Shell przez dynamic/COM).\n   d) wpis w HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KIP-Bridge (DisplayName 'KIP Bridge', DisplayVersion z VERSION.txt, Publisher, InstallLocation, UninstallString = powershell -NoProfile -ExecutionPolicy Bypass -File \"<dir>\\uninstall.ps1\").\n   e) część systemowa: uruchom ten sam Setup z Verb=runas i argumentami `--system \"<dir>\"` – w trybie --system wypakuj kip-net.ps1 do pliku tymczasowego i uruchom `powershell -NoProfile -ExecutionPolicy Bypass -File <tmp>\\kip-net.ps1 -Action Install -AppDir \"<dir>\"`, czekaj na wynik. Jeśli użytkownik odmówi UAC: instalacja i tak kończy się sukcesem, ale pokaż komunikat 'Bez uprawnień administratora zagra tylko jeden telefon. Uruchom instalator ponownie, aby grać na kilku.'\n   f) 'Uruchom teraz' startuje KIP-Bridge.exe.\n   Przełączniki do testów: `--quiet` (bez UI), `--dir <folder>` (inny folder instalacji), `--no-system` (pomiń krok e), `--no-shortcuts` (pomiń c i d). Kod wyjścia 0 przy sukcesie.\n2) companion/scripts/installer/uninstall.ps1 – szablon kopiowany przez Setup: zamyka most, uruchamia podniesiony `kip-net.ps1 -Action Uninstall -AppDir <dir>` (Start-Process -Verb RunAs, z folderu Program Files\\KIP-Bridge-Net jeśli istnieje, inaczej lokalna kopia), usuwa skróty, klucz HKCU Uninstall i folder instalacji (przez opóźnione usunięcie, bo skrypt w nim leży).\n3) companion/scripts/installer/install.ps1 – dla polecenia `irm https://github.com/stasiron/kip-bridge/releases/latest/download/install.ps1 | iex`: pobiera `https://github.com/stasiron/kip-bridge/releases/latest/download/KIP-Bridge-Setup.exe` do %TEMP% (TLS 1.2, Invoke-WebRequest -UseBasicParsing), uruchamia i czeka. Krótkie komunikaty po polsku.\n4) companion/scripts/package-win.mjs: (a) zip twórz tak, by wpisy miały ukośniki '/' (np. `tar.exe -a -c -f <zip> -C release KIP-Bridge` z System32), zamiast Compress-Archive z PowerShell 5.1, który zapisuje '\\'; zachowaj nazwę `release/KIP-Bridge-windows.zip` i podfolder KIP-Bridge w środku (update-apply.cjs szuka bridge.cjs w podfolderze – sprawdź findStagedRoot); (b) po zipie skompiluj `release/KIP-Bridge-Setup.exe` z setup.cs z zasobami zip + kip-net.ps1; (c) skopiuj install.ps1 do `release/install.ps1`; (d) zaktualizuj README.txt w paczce: zalecana instalacja przez KIP-Bridge-Setup.exe, wielu telefonów wymaga instalatora, SmartScreen: 'Więcej informacji -> Uruchom mimo to'.\n5) companion/scripts/setup-smoke.mjs + skrypt npm `test:setup` w companion/package.json: uruchom `release/KIP-Bridge-Setup.exe --quiet --no-system --no-shortcuts --dir <tmp>`, sprawdź kod 0, obecność KIP-Bridge.exe, node.exe, bridge.cjs, web/index.html, VERSION.txt, kip-net.ps1, uninstall.ps1 w <tmp>; potem uruchom `<tmp>\\node.exe <tmp>\\bridge.cjs` z env KIP_SLOTS=off i sprawdź GET http://127.0.0.1:8787/api/status (200), zabij proces, usuń tmp. Sprawdź też, że wpisy zipa używają '/'.\nNie uruchamiaj Setup bez --no-system (zmieniłby system).",
       "agent": "claude-sonnet",
       "effort": "high",
-      "dependsOn": [2],
+      "dependsOn": [
+        2
+      ],
       "files": [
         "companion/scripts/installer/setup.cs",
         "companion/scripts/installer/uninstall.ps1",
@@ -59,7 +65,9 @@
         "companion/package.json"
       ],
       "verify": "cd companion && npm run package:win && npm run test:setup && npm run test:exe",
-      "skills": ["lean-build"],
+      "skills": [
+        "lean-build"
+      ],
       "done": false
     },
     {
@@ -68,7 +76,11 @@
       "task": "Repo: companion/. Kroki 1–3 są już scalone: most dodaje adresy na żądanie (bridge/src/playlink/slots.ts), kip-net.ps1 + KIP-Bridge-Setup.exe + install.ps1 istnieją (scripts/installer/). Zrób:\n1) companion/bridge/src/update/config.ts: APP_VERSION = \"1.0.4\". companion/scripts/package-win.mjs: domyślna wersja paczki (KIP_BRIDGE_VERSION) ma być czytana z APP_VERSION w config.ts (regex po pliku), zamiast zaszytego \"1.0.3\" – jedno źródło prawdy.\n2) Dokumentacja dla osoby nietechnicznej, po polsku na górze, krótko:\n   - README.md w katalogu głównym repo i companion/README.md: sekcja 'Instalacja' na samej górze: (1) pobierz KIP-Bridge-Setup.exe z https://github.com/stasiron/kip-bridge/releases/latest , uruchom, jeśli SmartScreen – 'Więcej informacji' -> 'Uruchom mimo to', zgódź się na okno administratora (potrzebne dla kilku telefonów i zapory); albo (2) wklej w PowerShell: `irm https://github.com/stasiron/kip-bridge/releases/latest/download/install.ps1 | iex`. Potem: skrót 'KIP Bridge', telefony skanują QR, każdy kolejny telefon dostaje miejsce automatycznie (do 6). Rozwiązywanie problemów: PC i konsola w tej samej sieci, nie sieć dla gości; obsługa wielu telefonów wymaga instalatora (wersja zip = 1 telefon). Status PS4/PS5: nadal UNVERIFIED na sprzęcie.\n   - companion/docs/multiplayer.md: opis mechanizmu (tymczasowe adresy ActiveStore z SkipAsSource, zadania \\KIP-Bridge\\AddSlot/RemoveSlots, znikają po restarcie i przy Wyłącz), limit 6, ryzyka.\n   - companion/docs/updates.md: lista zasobów wydania rozszerzona o KIP-Bridge-Setup.exe i install.ps1 (stałe nazwy, bez wersji, żeby działał link releases/latest/download/...), checklist v1.0.4.\n   - docs/PROJECT_STATUS.md: zaktualizuj tabelę i sekcję 'Not done'.\n3) Uruchom `cd companion && npm run verify`, `npm run package:win`, `npm run test:setup`, `npm run test:exe` i wpisz liczby w docs/TEST_RESULTS.md (jeśli plik istnieje; zachowaj format).\nNie publikuj wydania i nie podpisuj (zrobi to orkiestrator).",
       "agent": "claude-sonnet",
       "effort": "medium",
-      "dependsOn": [1, 2, 3],
+      "dependsOn": [
+        1,
+        2,
+        3
+      ],
       "files": [
         "companion/bridge/src/update/config.ts",
         "companion/scripts/package-win.mjs",
@@ -80,9 +92,11 @@
         "docs/TEST_RESULTS.md"
       ],
       "verify": "cd companion && npm run verify && npm run package:win && npm run test:setup",
-      "skills": ["verify-and-stop"],
+      "skills": [
+        "verify-and-stop"
+      ],
       "done": false
     }
   ],
-  "notes": "Decyzje (człowiek: 'podejmij dowolną decyzję, ma działać i łatwo się uruchamiać'): adresy dodawane automatycznie, tymczasowo (ActiveStore, SkipAsSource), limit 6 graczy; zapora dla wszystkich profili (Ethernet usera jest w profilu Public); instalacja per-user w %LOCALAPPDATA%\\Programs\\KIP-Bridge (działa updater), część systemowa jednym UAC przy instalacji. Wersja zip (bez instalatora) = 1 telefon i czytelny błąd slots_unavailable. Po scaleniu kroku 4 orkiestrator: package:win, sign-release (klucz w LocalAppData), gh release v1.0.4 z zasobami: KIP-Bridge-windows-v1.0.4.zip, manifest + .sig, KIP-Bridge-Setup.exe, install.ps1. Ryzyka: brak testu na prawdziwej PS4 (czy konsola przyjmie kilka IP jednego PC); niepodpisany Setup.exe -> SmartScreen; zadania SYSTEM muszą przyjmować tylko zwalidowany IPv4 z pliku. Przy teście ręcznym usunąć ręcznie reguły zapory BLOCK dla scratchpad\\x103\\node.exe (zostały po moim teście v1.0.3)."
+  "notes": "Decyzje (człowiek: 'podejmij dowolną decyzję, ma działać i łatwo się uruchamiać'): adresy dodawane automatycznie, tymczasowo (ActiveStore, SkipAsSource), limit 6 graczy; zapora dla wszystkich profili (Ethernet usera jest w profilu Public); instalacja per-user w %LOCALAPPDATA%\\Programs\\KIP-Bridge (działa updater), część systemowa jednym UAC przy instalacji. Wersja zip (bez instalatora) = 1 telefon i czytelny błąd slots_unavailable. Po scaleniu kroku 4 orkiestrator: package:win, sign-release (klucz w LocalAppData), gh release v1.0.4 z zasobami: KIP-Bridge-windows-v1.0.4.zip, manifest + .sig, KIP-Bridge-Setup.exe, install.ps1. Ryzyka: brak testu na prawdziwej PS4 (czy konsola przyjmie kilka IP jednego PC); niepodpisany Setup.exe -> SmartScreen; zadania SYSTEM muszą przyjmować tylko zwalidowany IPv4 z pliku. Przy teście ręcznym usunąć ręcznie reguły zapory BLOCK dla scratchpad\\x103\\node.exe (zostały po moim teście v1.0.3). | 2026-12-18: kroki 1 i 2 scalone; npm test 48/48, typecheck OK, npm run verify PASSED (20 Playwright), kip-net.ps1 SelfTest 70/70, launcher.cs kompiluje się. Do sprawdzenia na sprzęcie: AddSlot/Install naprawdę (wymaga admina). Gotowy krok 3."
 }
