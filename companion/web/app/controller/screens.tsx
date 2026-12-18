@@ -142,10 +142,11 @@ export function ConnectScreen({ session }: { session: BridgeSession }) {
           {connecting ? "Connecting…" : "Join session"}
         </Button>
       </Panel>
+      {session.notice ? <p className="mt-3 text-sm text-amber-200">{session.notice}</p> : null}
 
       <p className="mt-4 text-xs text-slate-500">
         Device UID <span className="font-mono">{session.uid.slice(0, 8)}…</span> stays in localStorage for reconnect.
-        Two phones need two host IPv4 addresses — one IP cannot share UDP 9060.
+        Every phone needs its own host IPv4 address (UDP 9060); the installed bridge adds one automatically.
       </p>
     </Shell>
   );

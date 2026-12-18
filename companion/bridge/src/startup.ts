@@ -48,7 +48,7 @@ export function printStartupBanner(bridge: BridgeHandle, port: number): void {
   } else {
     if (urls.length > 1) {
       console.log(`${urls.length} LAN addresses. Each one can carry one browser player.`);
-      console.log("This program will not add or remove Windows addresses.");
+      console.log("Extra phones get their own address; temporary ones are removed when the bridge stops.");
     }
     for (const url of urls) {
       console.log(url);
@@ -71,6 +71,9 @@ export async function runBridge(bridge: BridgeHandle, host: string, port: number
     process.exitCode = 1;
     return;
   }
+  // Leftover temporary addresses from a crashed run; also removed on every way out below.
+  bridge.slots.removeAll();
+  process.on("exit", () => bridge.slots.removeAll());
   const address = bridge.server.address() as AddressInfo;
   printStartupBanner(bridge, address.port);
   let closing = false;

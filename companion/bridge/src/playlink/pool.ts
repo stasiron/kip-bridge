@@ -7,6 +7,23 @@ export interface Ipv4Candidate {
   family: IpFamily;
   internal: boolean;
   address: string;
+  /** Interface name from os.networkInterfaces (e.g. "Ethernet", "vEthernet (WSL)"). */
+  name?: string;
+  netmask?: string;
+}
+
+/** A playable host address plus the mask of the interface that owns it. */
+export interface PoolEndpoint {
+  address: string;
+  netmask?: string;
+}
+
+/** Interfaces the console cannot reach: virtual switches, VPNs, loopback, Bluetooth. */
+const VIRTUAL_INTERFACE =
+  /vEthernet|WSL|Hyper-V|VirtualBox|VMware|Tailscale|ZeroTier|Hamachi|Loopback|Bluetooth|docker/i;
+
+export function isVirtualInterface(name: string | undefined): boolean {
+  return name !== undefined && VIRTUAL_INTERFACE.test(name);
 }
 
 export interface AcquireHints {
@@ -25,6 +42,7 @@ export interface PoolDiagnostics {
   free: string[];
   skippedLinkLocal: string[];
   skippedOther: string[];
+  skippedVirtual: string[];
 }
 
 /** True for IPv4 entries from os.networkInterfaces (string or numeric family). */
@@ -46,15 +64,27 @@ export function sameIpv4Slash24(left: string, right: string): boolean {
   return a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 }
 
+function ipv4ToInt(address: string): number {
+  return address.split(".").reduce((acc, part) => acc * 256 + Number(part), 0);
+}
+
+/** True when `address` and `consoleHost` share a subnet under `netmask` (missing or invalid mask -> /24). */
+export function sameSubnet(address: string, netmask: string | undefined, consoleHost: string): boolean {
+  if (!isDottedIpv4(address) || !isDottedIpv4(consoleHost)) return false;
+  const mask = netmask && isDottedIpv4(netmask) ? ipv4ToInt(netmask) : 0xffffff00;
+  return ((ipv4ToInt(address) ^ ipv4ToInt(consoleHost)) & mask) === 0;
+}
+
 /**
  * Non-loopback RFC1918 IPv4 addresses suitable for a PlayLink UDP 9060 socket.
  * Loopback, public, CGNAT (100.64/10), and link-local (169.254/16) are omitted.
  */
-export function playerIpv4Addresses(entries: readonly Ipv4Candidate[]): string[] {
-  const found: string[] = [];
+export function playerEndpoints(entries: readonly Ipv4Candidate[]): PoolEndpoint[] {
+  const found: PoolEndpoint[] = [];
   const seen = new Set<string>();
   for (const entry of entries) {
     if (!isIpv4Family(entry.family) || entry.internal) continue;
+    if (isVirtualInterface(entry.name)) continue;
     const address = normalizeIp(entry.address);
     if (!isDottedIpv4(address)) continue;
     if (isLinkLocalIpv4(address)) continue;
@@ -63,38 +93,53 @@ export function playerIpv4Addresses(entries: readonly Ipv4Candidate[]): string[]
     if (!isLocalNetworkAddress(address)) continue;
     if (seen.has(address)) continue;
     seen.add(address);
-    found.push(address);
+    found.push({ address, netmask: entry.netmask });
   }
   return found;
 }
 
+export function playerIpv4Addresses(entries: readonly Ipv4Candidate[]): string[] {
+  return playerEndpoints(entries).map((endpoint) => endpoint.address);
+}
+
 export function enumerateIpv4Candidates(): Ipv4Candidate[] {
   const entries: Ipv4Candidate[] = [];
-  for (const list of Object.values(os.networkInterfaces())) {
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
     for (const entry of list ?? []) {
       entries.push({
         family: entry.family,
         internal: entry.internal,
         address: entry.address,
+        name,
+        netmask: entry.netmask,
       });
     }
   }
   return entries;
 }
 
+export function lanIpv4Endpoints(): PoolEndpoint[] {
+  return playerEndpoints(enumerateIpv4Candidates());
+}
+
 export function lanIpv4Addresses(): string[] {
-  return playerIpv4Addresses(enumerateIpv4Candidates());
+  return lanIpv4Endpoints().map((endpoint) => endpoint.address);
 }
 
 export function describeAddressScan(entries: readonly Ipv4Candidate[] = enumerateIpv4Candidates()): PoolDiagnostics {
   const scanned: string[] = [];
   const skippedLinkLocal: string[] = [];
   const skippedOther: string[] = [];
+  const skippedVirtual: string[] = [];
   for (const entry of entries) {
     if (!isIpv4Family(entry.family) || entry.internal) continue;
     const address = normalizeIp(entry.address);
     if (!isDottedIpv4(address)) continue;
     scanned.push(address);
+    if (isVirtualInterface(entry.name)) {
+      skippedVirtual.push(address);
+      continue;
+    }
     if (isLinkLocalIpv4(address)) {
       skippedLinkLocal.push(address);
       continue;
@@ -111,6 +156,7 @@ export function describeAddressScan(entries: readonly Ipv4Candidate[] = enumerat
     free: [...playable],
     skippedLinkLocal,
     skippedOther,
+    skippedVirtual,
   };
 }
 
@@ -131,9 +177,10 @@ function scoreAddress(address: string, hints: AcquireHints): number {
 export class EndpointPool {
   private readonly used = new Set<string>();
   private addresses: string[];
+  private readonly masks = new Map<string, string>();
 
-  constructor(addresses: readonly string[] = []) {
-    this.addresses = dedupe(addresses);
+  constructor(addresses: ReadonlyArray<string | PoolEndpoint> = []) {
+    this.addresses = this.load(addresses);
   }
 
   get size(): number {
@@ -152,8 +199,8 @@ export class EndpointPool {
    * Replace the candidate list with a fresh scan. Keeps occupancy for addresses
    * that still exist. Drops used marks for addresses that disappeared.
    */
-  resync(addresses: readonly string[]): void {
-    this.addresses = dedupe(addresses);
+  resync(addresses: ReadonlyArray<string | PoolEndpoint>): void {
+    this.addresses = this.load(addresses);
     for (const address of [...this.used]) {
       if (!this.addresses.includes(address)) this.used.delete(address);
     }
@@ -171,13 +218,28 @@ export class EndpointPool {
 
   acquire(hints: AcquireHints = {}): string | null {
     const exclude = hints.exclude ?? new Set<string>();
+    // The console answers to <client IP>:9060, so with a known console only its own subnet is reachable.
+    const consoleHost = hints.consoleHost ? normalizeIp(hints.consoleHost) : "";
     const free = this.addresses
       .filter((address) => !this.used.has(address) && !exclude.has(address))
+      .filter((address) => !consoleHost || sameSubnet(address, this.masks.get(address), consoleHost))
       .sort((left, right) => scoreAddress(right, hints) - scoreAddress(left, hints));
     const next = free[0];
     if (!next) return null;
     this.used.add(next);
     return next;
+  }
+
+  private load(entries: ReadonlyArray<string | PoolEndpoint>): string[] {
+    this.masks.clear();
+    const addresses: string[] = [];
+    for (const entry of entries) {
+      const endpoint = typeof entry === "string" ? { address: entry } : entry;
+      const address = normalizeIp(endpoint.address);
+      if (endpoint.netmask) this.masks.set(address, endpoint.netmask);
+      addresses.push(address);
+    }
+    return dedupe(addresses);
   }
 
   release(address: string): void {

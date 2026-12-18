@@ -6,8 +6,9 @@ import { PLAYLINK_CLIENT_PORT, PLAYLINK_SERVER_PORT, SESSION_PATH } from "./conf
 import { renderHostPage } from "./host-page.ts";
 import { isDottedIpv4, isLocalNetworkAddress, isLoopbackAddress, normalizeIp } from "./playlink/access.ts";
 import { discoverConsoles } from "./playlink/discovery.ts";
-import { EndpointPool, lanIpv4Addresses, type PoolDiagnostics } from "./playlink/pool.ts";
+import { EndpointPool, lanIpv4Addresses, lanIpv4Endpoints, type AcquireHints, type PoolDiagnostics } from "./playlink/pool.ts";
 import { PlayLinkSession, type SessionEvent } from "./playlink/session.ts";
+import { WindowsSlotProvisioner, type SlotProvisioner } from "./playlink/slots.ts";
 import { MESSAGE_CATALOG } from "./protocol/catalog.ts";
 import { MESSAGE_FIELDS } from "./protocol/schema.ts";
 import { bridgeStatus, type BridgeStatus } from "./status.ts";
@@ -17,6 +18,9 @@ import { resolveWebRoot } from "./web-root.ts";
 
 const PORTRAIT_LIMIT = 400_000;
 const JOIN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+/** One real LAN address plus up to five temporary ones (kip-net.ps1 enforces the same limit). */
+const MAX_PLAYERS = 6;
+const EADDRNOTAVAIL_RETRIES = 3;
 
 export interface BridgeOptions {
   endpoints?: string[];
@@ -31,12 +35,20 @@ export interface BridgeOptions {
   disableUpdateCheck?: boolean;
   updateManager?: UpdateManager;
   installDir?: string;
+  /** Adds and removes extra host addresses (tests inject a fake). */
+  slots?: SlotProvisioner;
+  /** How long a join waits for a new address after addSlot. */
+  slotWaitMs?: number;
+  slotPollMs?: number;
+  /** Pause before retrying a bind that failed with EADDRNOTAVAIL (address still tentative). */
+  bindRetryMs?: number;
 }
 
 export interface BridgeHandle {
   server: http.Server;
   joinCode: string;
   updates: UpdateManager;
+  slots: SlotProvisioner;
   close: () => Promise<void>;
 }
 
@@ -55,7 +67,8 @@ export function createJoinCode(): string {
 
 export function createBridge(options: BridgeOptions = {}): BridgeHandle {
   const fixedEndpoints = options.endpoints;
-  const pool = new EndpointPool(fixedEndpoints ?? lanIpv4Addresses());
+  const slots = options.slots ?? new WindowsSlotProvisioner();
+  const pool = new EndpointPool(fixedEndpoints ?? lanIpv4Endpoints());
   const webOut = options.webRoot ?? resolveWebRoot();
   const joinCode = options.joinCode ?? createJoinCode();
   const sessions = new Map<string, ManagedSession>();
@@ -72,7 +85,7 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
     });
 
   const refreshPool = (): PoolDiagnostics => {
-    if (!fixedEndpoints) pool.resync(lanIpv4Addresses());
+    pool.resync(fixedEndpoints ?? lanIpv4Endpoints());
     const diag = pool.diagnostics();
     const summary = `playable=${diag.playable.join(",") || "-"} used=${diag.used.join(",") || "-"} free=${diag.free.join(",") || "-"} skippedLinkLocal=${diag.skippedLinkLocal.join(",") || "-"}`;
     if (!fixedEndpoints && summary !== lastPoolLog) {
@@ -283,13 +296,11 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
     const preferred = socketLocalAddress.get(ws);
     const failedBinds = new Set<string>();
     let lastBindError = "";
+    let notAvailableRetries = 0;
+    const hints = (): AcquireHints => ({ preferred, consoleHost: frame.consoleHost as string, exclude: failedBinds });
 
     while (true) {
-      const localAddress = pool.acquire({
-        preferred,
-        consoleHost: frame.consoleHost,
-        exclude: failedBinds,
-      });
+      let localAddress = pool.acquire(hints());
       if (!localAddress) {
         if (failedBinds.size > 0) {
           send(ws, {
@@ -299,12 +310,8 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
           });
           return;
         }
-        send(ws, {
-          type: "bridge.error",
-          code: "endpoint_exhausted",
-          detail: `every local IPv4 address already has a PlayLink session on UDP 9060 (${diag.used.join(", ") || "none free"}; free=${pool.free()})`,
-        });
-        return;
+        localAddress = await provisionSlot(ws, frame.consoleHost, hints, diag);
+        if (!localAddress) return;
       }
 
       console.log(
@@ -337,8 +344,14 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
       } catch (error) {
         lastBindError = error instanceof Error ? error.message : String(error);
         console.log(`[playlink] bind failed on ${localAddress}: ${lastBindError}`);
-        failedBinds.add(localAddress);
         await abandonJoin(managed);
+        // A freshly added address stays "tentative" for a moment and refuses binds with EADDRNOTAVAIL.
+        if (lastBindError.includes("EADDRNOTAVAIL") && notAvailableRetries < EADDRNOTAVAIL_RETRIES) {
+          notAvailableRetries += 1;
+          await sleep(options.bindRetryMs ?? 1000);
+          continue;
+        }
+        failedBinds.add(localAddress);
         continue;
       }
       if (ws.readyState !== ws.OPEN) {
@@ -349,6 +362,61 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
       console.log(`[playlink] listening on ${localAddress}:${PLAYLINK_CLIENT_PORT}`);
       return;
     }
+  }
+
+  /**
+   * Nothing free on the console's subnet: ask the privileged task for one more address and wait for it.
+   * Joins are already serialized by `enqueue`, so two phones never add addresses for one seat.
+   * Returns the acquired address, or null after sending the error to the phone.
+   */
+  async function provisionSlot(
+    ws: WebSocket,
+    consoleHost: string,
+    hints: () => AcquireHints,
+    diag: PoolDiagnostics,
+  ): Promise<string | null> {
+    if (activeSessions >= MAX_PLAYERS) {
+      send(ws, {
+        type: "bridge.error",
+        code: "endpoint_exhausted",
+        detail: `the bridge supports at most ${MAX_PLAYERS} players (${diag.used.join(", ") || "none free"}; free=${pool.free()})`,
+      });
+      return null;
+    }
+    if (!slots.available()) {
+      send(ws, {
+        type: "bridge.error",
+        code: "slots_unavailable",
+        detail:
+          "Every host address already has a player. Adding more players needs the KIP-Bridge-Setup.exe installer, which lets the bridge add extra addresses.",
+      });
+      return null;
+    }
+    send(ws, { type: "bridge.progress", code: "adding_slot" });
+    try {
+      await slots.addSlot(consoleHost);
+    } catch (error) {
+      send(ws, {
+        type: "bridge.error",
+        code: "slot_add_failed",
+        detail: slots.lastError() ?? (error instanceof Error ? error.message : String(error)),
+      });
+      return null;
+    }
+    const deadline = Date.now() + (options.slotWaitMs ?? 15_000);
+    while (true) {
+      refreshPool();
+      const address = pool.acquire(hints());
+      if (address) return address;
+      if (Date.now() >= deadline) break;
+      await sleep(options.slotPollMs ?? 500);
+    }
+    send(ws, {
+      type: "bridge.error",
+      code: "slot_add_failed",
+      detail: slots.lastError() ?? "no new host address appeared on the console's network",
+    });
+    return null;
   }
 
   async function abandonJoin(managed: ManagedSession): Promise<void> {
@@ -517,6 +585,7 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
     server,
     joinCode,
     updates,
+    slots,
     close: async () => {
       for (const managed of [...sessions.values()]) {
         if (managed.detachTimer) clearTimeout(managed.detachTimer);
@@ -579,6 +648,10 @@ function toFrame(event: SessionEvent): Record<string, unknown> | null {
     default:
       return null;
   }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function codesMatch(given: string, expected: string): boolean {

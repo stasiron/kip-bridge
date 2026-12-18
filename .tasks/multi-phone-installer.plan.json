@@ -26,7 +26,7 @@
       ],
       "verify": "cd companion && npm test && npm run typecheck",
       "skills": ["lean-build"],
-      "done": false
+      "done": true
     },
     {
       "id": 2,
