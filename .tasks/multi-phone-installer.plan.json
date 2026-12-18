@@ -41,7 +41,7 @@
       ],
       "verify": "powershell -NoProfile -ExecutionPolicy Bypass -File companion/scripts/installer/kip-net.ps1 -Action SelfTest",
       "skills": ["security-pre-merge-audit"],
-      "done": false
+      "done": true
     },
     {
       "id": 3,
