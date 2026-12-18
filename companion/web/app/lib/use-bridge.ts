@@ -139,6 +139,16 @@ function phaseFromScreen(screen: WireMessage | null, fallback: GamePhase): GameP
   }
 }
 
+const ADDING_SLOT_NOTICE = "Preparing a seat for another phone…";
+/** Join refusals that send the phone back to the connect screen. */
+const JOIN_REFUSED_CODES = new Set([
+  "bad_join_code",
+  "endpoint_exhausted",
+  "slots_unavailable",
+  "slot_add_failed",
+  "connect_timeout",
+]);
+
 export function useBridge(): BridgeSession {
   const [ready, setReady] = useState(false);
   const [socketOpen, setSocketOpen] = useState(false);
@@ -356,6 +366,7 @@ export function useBridge(): BridgeSession {
           break;
         case "bridge.state": {
           const state = frame as unknown as BridgeStateFrame;
+          if (state.connection === "assigned") setNotice((prev) => (prev === ADDING_SLOT_NOTICE ? null : prev));
           setConnection(state.connection);
           setPlayerId(state.playerId);
           setSlotId(state.slotId);
@@ -387,12 +398,16 @@ export function useBridge(): BridgeSession {
         case "bridge.error": {
           const err = frame as unknown as BridgeErrorFrame;
           pushError(err.code, err.detail);
-          if (err.code === "bad_join_code" || err.code === "endpoint_exhausted" || err.code === "connect_timeout") {
+          setNotice((prev) => (prev === ADDING_SLOT_NOTICE ? null : prev));
+          if (JOIN_REFUSED_CODES.has(err.code)) {
             setJoined(false);
             setPhase("connect");
           }
           break;
         }
+        case "bridge.progress":
+          if (frame.code === "adding_slot") setNotice(ADDING_SLOT_NOTICE);
+          break;
         case "bridge.notice":
           setNotice(String(frame.detail ?? frame.code ?? "notice"));
           break;

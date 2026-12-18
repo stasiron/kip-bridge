@@ -4,7 +4,8 @@ import type http from "node:http";
 import test, { describe } from "node:test";
 import { DDP_PS4_VERSION } from "../config.ts";
 import { isLocalNetworkAddress } from "./access.ts";
-import { EndpointPool, playerIpv4Addresses, sameIpv4Slash24 } from "./pool.ts";
+import { describeAddressScan, EndpointPool, playerIpv4Addresses, sameIpv4Slash24, sameSubnet } from "./pool.ts";
+import type { SlotProvisioner } from "./slots.ts";
 import { discoverConsoles, discoverySearch, parseDiscoveryResponse } from "./discovery.ts";
 import { ConsoleSimulator } from "./simulator.ts";
 import { createBridge } from "../server.ts";
@@ -58,9 +59,40 @@ async function join(port: number, uid: string, consolePort: number): Promise<{ w
   return { ws, frames };
 }
 
+/** Scriptable stand-in for the Windows scheduled-task provisioner. */
+class FakeSlots implements SlotProvisioner {
+  readonly requested: string[] = [];
+  removed = 0;
+  private readonly isAvailable: boolean;
+  private readonly onAdd: () => void;
+  private readonly error: string | undefined;
+  constructor(isAvailable: boolean, onAdd: () => void = () => {}, error?: string) {
+    this.isAvailable = isAvailable;
+    this.onAdd = onAdd;
+    this.error = error;
+  }
+  available(): boolean {
+    return this.isAvailable;
+  }
+  async addSlot(consoleHost: string): Promise<void> {
+    this.requested.push(consoleHost);
+    this.onAdd();
+  }
+  removeAll(): void {
+    this.removed += 1;
+  }
+  lastError(): string | undefined {
+    return this.error;
+  }
+}
+
 function bridgeOptions(endpoints: string[], extra: Record<string, unknown> = {}) {
   return {
     endpoints,
+    slots: new FakeSlots(false),
+    slotWaitMs: 400,
+    slotPollMs: 20,
+    bindRetryMs: 20,
     joinCode: "TABLE01",
     probeIntervalMs: 40,
     connectTimeoutMs: 1200,
@@ -87,15 +119,53 @@ test("player addresses skip loopback, public, CGNAT, and link-local", () => {
   );
 });
 
+test("player addresses skip virtual and VPN adapters by name", () => {
+  const entries = [
+    { family: "IPv4", internal: false, address: "172.26.224.1", name: "vEthernet (WSL)", netmask: "255.255.240.0" },
+    { family: "IPv4", internal: false, address: "172.20.0.1", name: "VMware Network Adapter VMnet8" },
+    { family: "IPv4", internal: false, address: "10.9.0.2", name: "Tailscale" },
+    { family: "IPv4", internal: false, address: "192.168.56.1", name: "VirtualBox Host-Only Network" },
+    { family: "IPv4", internal: false, address: "192.168.1.5", name: "Ethernet", netmask: "255.255.255.0" },
+  ];
+  assert.deepEqual(playerIpv4Addresses(entries), ["192.168.1.5"]);
+  const scan = describeAddressScan(entries);
+  assert.deepEqual(scan.skippedVirtual, ["172.26.224.1", "172.20.0.1", "10.9.0.2", "192.168.56.1"]);
+  assert.deepEqual(scan.playable, ["192.168.1.5"]);
+});
+
+test("sameSubnet follows the interface mask and defaults to /24", () => {
+  assert.equal(sameSubnet("192.168.1.5", "255.255.255.0", "192.168.1.20"), true);
+  assert.equal(sameSubnet("192.168.1.5", "255.255.255.0", "192.168.2.20"), false);
+  assert.equal(sameSubnet("192.168.1.5", "255.255.0.0", "192.168.2.20"), true);
+  assert.equal(sameSubnet("10.0.0.5", undefined, "10.0.0.200"), true);
+  assert.equal(sameSubnet("10.0.0.5", undefined, "10.0.1.200"), false);
+  assert.equal(sameSubnet("10.0.0.5", "garbage", "10.0.0.9"), true);
+});
+
+test("with a console host the pool only issues addresses on the console subnet", () => {
+  const pool = new EndpointPool([
+    { address: "172.29.80.1", netmask: "255.255.240.0" },
+    { address: "192.168.1.140", netmask: "255.255.255.0" },
+    { address: "10.0.0.5", netmask: "255.255.255.0" },
+  ]);
+  assert.equal(pool.acquire({ consoleHost: "192.168.1.20" }), "192.168.1.140");
+  assert.equal(pool.acquire({ consoleHost: "192.168.1.20" }), null);
+  assert.equal(pool.free(), 2);
+  // Without a console host the ranking still applies.
+  assert.equal(pool.acquire(), "10.0.0.5");
+});
+
 test("endpoint pool ranks preferred and console subnet, resyncs, and releases", () => {
-  const pool = new EndpointPool(["172.29.80.1", "192.168.1.140", "10.0.0.5"]);
+  const pool = new EndpointPool(["172.29.80.1", "192.168.1.140", "192.168.1.141", "10.0.0.5"]);
   assert.equal(sameIpv4Slash24("192.168.1.140", "192.168.1.20"), true);
   assert.equal(pool.acquire({ preferred: "192.168.1.140", consoleHost: "192.168.1.20" }), "192.168.1.140");
-  assert.equal(pool.free(), 2);
-  // No preferred match left; 10/8 scores above Hyper-V 172.16/12.
-  assert.equal(pool.acquire({ consoleHost: "192.168.1.20" }), "10.0.0.5");
+  assert.equal(pool.free(), 3);
+  assert.equal(pool.acquire({ consoleHost: "192.168.1.20" }), "192.168.1.141");
+  assert.equal(pool.acquire({ consoleHost: "192.168.1.20" }), null);
+  assert.equal(pool.acquire({}), "10.0.0.5");
   pool.release("192.168.1.140");
-  assert.equal(pool.free(), 2);
+  pool.release("192.168.1.141");
+  assert.equal(pool.free(), 3);
   pool.resync(["192.168.1.140", "192.168.1.141"]);
   assert.equal(pool.size, 2);
   assert.equal(pool.isUsed("10.0.0.5"), false);
@@ -191,7 +261,7 @@ describe("playlink sessions", { concurrency: false }, () => {
     }
   });
 
-  test("one address rejects a second player and keeps the first session", async () => {
+  test("one address without slot support rejects a second player and keeps the first session", async () => {
     const sim = await ConsoleSimulator.listen();
     const bridge = createBridge(bridgeOptions(["127.0.0.1"]));
     const port = await listen(bridge.server);
@@ -200,7 +270,8 @@ describe("playlink sessions", { concurrency: false }, () => {
       const second = await openSocket(port);
       const frames = framesOf(second);
       second.send(JSON.stringify({ type: "bridge.join", code: "TABLE01", uid: UID_B, consoleHost: "127.0.0.1", consolePort: sim.port }));
-      await waitFor(() => frames.some((frame) => frame.code === "endpoint_exhausted"), "endpoint exhausted");
+      await waitFor(() => frames.some((frame) => frame.code === "slots_unavailable"), "slots unavailable");
+      assert.equal(frames.some((frame) => frame.type === "bridge.progress"), false);
       assert.deepEqual(sim.addresses(), ["127.0.0.1"]);
       assert.equal(sim.client("127.0.0.1")?.playerId, 1);
     } finally {
@@ -246,6 +317,66 @@ describe("playlink sessions", { concurrency: false }, () => {
       }, "endpoint free after disconnect");
       const second = await join(port, UID_B, sim.port);
       assert.equal(second.frames.find((frame) => frame.connection === "assigned")?.localAddress, "127.0.0.1");
+    } finally {
+      await bridge.close();
+      await sim.close();
+    }
+  });
+
+  test("an exhausted pool adds a slot on demand and the second phone starts on it", async () => {
+    const sim = await ConsoleSimulator.listen();
+    const endpoints = ["127.0.0.1"];
+    const slots = new FakeSlots(true, () => endpoints.push("127.0.0.3"));
+    const bridge = createBridge(bridgeOptions(endpoints, { slots }));
+    const port = await listen(bridge.server);
+    try {
+      await join(port, UID_A, sim.port);
+      assert.deepEqual(slots.requested, []);
+      const second = await join(port, UID_B, sim.port);
+      assert.deepEqual(slots.requested, ["127.0.0.1"]);
+      assert.ok(second.frames.some((frame) => frame.type === "bridge.progress" && frame.code === "adding_slot"));
+      assert.equal(second.frames.find((frame) => frame.connection === "assigned")?.localAddress, "127.0.0.3");
+      assert.equal(sim.client("127.0.0.3")?.playerId, 2);
+    } finally {
+      await bridge.close();
+      await sim.close();
+    }
+  });
+
+  test("a slot that never appears reports slot_add_failed with the task's last error", async () => {
+    const sim = await ConsoleSimulator.listen();
+    const slots = new FakeSlots(true, () => {}, "no free address on 192.168.1.0/24");
+    const bridge = createBridge(bridgeOptions(["127.0.0.1"], { slots }));
+    const port = await listen(bridge.server);
+    try {
+      await join(port, UID_A, sim.port);
+      const second = await openSocket(port);
+      const frames = framesOf(second);
+      second.send(JSON.stringify({ type: "bridge.join", code: "TABLE01", uid: UID_B, consoleHost: "127.0.0.1", consolePort: sim.port }));
+      await waitFor(() => frames.some((frame) => frame.code === "slot_add_failed"), "slot add failed", 1500);
+      assert.equal(frames.find((frame) => frame.code === "slot_add_failed")?.detail, "no free address on 192.168.1.0/24");
+      assert.equal(frames.some((frame) => frame.type === "bridge.progress"), true);
+      assert.equal(slots.requested.length, 1);
+      assert.equal(sim.client("127.0.0.1")?.playerId, 1);
+    } finally {
+      await bridge.close();
+      await sim.close();
+    }
+  });
+
+  test("two phones joining at once each add one slot, never more", async () => {
+    const sim = await ConsoleSimulator.listen();
+    const endpoints = ["127.0.0.1"];
+    let next = 2;
+    const slots = new FakeSlots(true, () => endpoints.push(`127.0.0.${next++}`));
+    const bridge = createBridge(bridgeOptions(endpoints, { slots }));
+    const port = await listen(bridge.server);
+    try {
+      await join(port, UID_A, sim.port);
+      const [second, third] = await Promise.all([join(port, UID_B, sim.port), join(port, "c".repeat(32), sim.port)]);
+      assert.equal(slots.requested.length, 2);
+      const addresses = [second, third].map((p) => p.frames.find((frame) => frame.connection === "assigned")?.localAddress);
+      assert.equal(new Set(addresses).size, 2);
     } finally {
       await bridge.close();
       await sim.close();
