@@ -77,7 +77,11 @@ fs.copyFileSync(path.join(root, "LICENSE"), path.join(outDir, "LICENSE"));
 fs.copyFileSync(path.join(root, "NOTICE"), path.join(outDir, "NOTICE"));
 fs.copyFileSync(path.join(root, "scripts", "update-apply.cjs"), path.join(outDir, "update-apply.cjs"));
 const DEFAULT_PUBLIC_KEY_SPKI_B64 = "MCowBQYDK2VwAyEA9og+hVv0IPxdtjSigTaeUL5m3yEl5wbv36rReh2TySw=";
-const packageVersion = process.env.KIP_BRIDGE_VERSION ?? "1.0.3";
+// Single source of truth: APP_VERSION in bridge/src/update/config.ts.
+const configSource = fs.readFileSync(path.join(root, "bridge", "src", "update", "config.ts"), "utf8");
+const appVersionMatch = /APP_VERSION\s*=\s*"([^"]+)"/.exec(configSource);
+if (!appVersionMatch) throw new Error("APP_VERSION not found in bridge/src/update/config.ts");
+const packageVersion = process.env.KIP_BRIDGE_VERSION ?? appVersionMatch[1];
 fs.writeFileSync(path.join(outDir, "VERSION.txt"), `${packageVersion}\n`, "utf8");
 const updateOwner = process.env.KIP_UPDATE_OWNER ?? "stasiron";
 const updateRepo = process.env.KIP_UPDATE_REPO ?? "kip-bridge";

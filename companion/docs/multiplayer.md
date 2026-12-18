@@ -27,7 +27,22 @@ When no such address is free, the join asks a `SlotProvisioner` (`playlink/slots
 
 ## What a second phone needs
 
-A second browser player needs a second IPv4 address on the Windows host, each with its own UDP 9060 socket. The installed bridge adds it through the `AddSlot` task (see above); the zip build has no such task and supports one phone. The task itself is `scripts/installer/kip-net.ps1` (separate step).
+A second browser player needs a second IPv4 address on the Windows host, each with its own UDP 9060 socket. The installed bridge adds it through the `AddSlot` task (see above); the zip build has no such task and supports one phone. The task itself is `scripts/installer/kip-net.ps1`.
+
+### How the extra addresses work
+
+- Install (one UAC prompt in `KIP-Bridge-Setup.exe`) registers two scheduled tasks, `\KIP-Bridge\AddSlot` and `\KIP-Bridge\RemoveSlots`, running as SYSTEM from `C:\Program Files\KIP-Bridge-Net\kip-net.ps1`. A normal user may run them (`schtasks /Run`) but cannot pass arguments.
+- `AddSlot` reads only `slot-request.json`, accepts a dotted RFC1918 IPv4 and nothing else, picks a free address near the top of the console's subnet, and adds it with `New-NetIPAddress -SkipAsSource $true -PolicyStore ActiveStore`. The address is not persistent: it vanishes on reboot. `SkipAsSource` keeps Windows from using it for ordinary outgoing traffic.
+- `RemoveSlots` deletes only the addresses recorded in `C:\ProgramData\KIP-Bridge\slots.json`. The bridge runs it on start, and the launcher runs it on **Wyłącz** and on closing the window.
+- Limit: 5 extra addresses, so 6 players.
+
+### Risks
+
+- A console may ignore or mishandle several addresses from one PC (UNVERIFIED).
+- The address range near the top of the subnet may collide with a device that does not answer ping or ARP; `AddSlot` checks neighbours and pings but cannot rule it out.
+- A crash that skips `RemoveSlots` leaves addresses until the next bridge start or reboot.
+- Setup.exe is unsigned, so SmartScreen warns.
+- The zip build has no tasks: one phone, `slots_unavailable`.
 
 Whether a PlayStation accepts two secondary addresses on one computer is UNVERIFIED. Do not ship that as supported console multiplayer until a capture shows both flows.
 

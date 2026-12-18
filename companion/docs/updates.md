@@ -64,6 +64,10 @@ node scripts/sign-release.mjs --zip release/KIP-Bridge-windows.zip --version X.Y
    - `KIP-Bridge-windows-vX.Y.Z.zip`
    - `KIP-Bridge-vX.Y.Z.manifest.json`
    - `KIP-Bridge-vX.Y.Z.manifest.json.sig`
+   - `KIP-Bridge-Setup.exe` (fixed name, no version, so `releases/latest/download/KIP-Bridge-Setup.exe` works)
+   - `install.ps1` (fixed name; `irm https://github.com/stasiron/kip-bridge/releases/latest/download/install.ps1 | iex`)
+
+   Both come from `npm run package:win` (`release/KIP-Bridge-Setup.exe`, `release/install.ps1`). The auto-updater ignores them; it uses only the versioned zip and manifest.
 
 ## Client behaviour
 
@@ -78,14 +82,18 @@ States: `available` → `downloading` → `ready` (verified+staged) → `waiting
 
 ## Checklist for v1.0.4+
 
+`APP_VERSION` is the single version source: `package-win.mjs` reads it for `VERSION.txt`.
+
 - [ ] Publisher private key available (LocalAppData or env); `persist-update-key` fingerprint matches embedded key
 - [ ] Bump `APP_VERSION` to the new semver
 - [ ] `npm test` and `npm run verify` pass
 - [ ] `npm run package:win`
 - [ ] Confirm `release/KIP-Bridge/VERSION.txt` and `update-config.json` (owner/repo/publicKey)
 - [ ] `node scripts/sign-release.mjs --version X.Y.Z`
-- [ ] Confirm three asset filenames match the table above
-- [ ] Create GitHub Release (stable) and upload three assets — do not publish from an agent unless asked
+- [ ] Confirm the five asset filenames match the list above
+- [ ] Create GitHub Release (stable) and upload all five assets — do not publish from an agent unless asked
+- [ ] `npm run test:setup` passes (Setup.exe installs to a temp dir, bridge answers, zip entries use `/`)
+- [ ] Real install with UAC on a test PC: Install, second phone gets a slot, Wyłącz removes it (not automated)
 - [ ] Smoke: older client check → available; download → ready; install with no sessions; new process reports new version and `up_to_date`
 - [ ] Confirm PlayStation hardware status remains UNVERIFIED unless `real-device-test.md` says PASS
 
