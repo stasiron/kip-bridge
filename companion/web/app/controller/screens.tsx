@@ -1,9 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fileToJpegBase64 } from "../lib/portrait";
+import { fileToJpegBase64, stubPortraitBase64 } from "../lib/portrait";
 import { POWER_TYPE_LABELS, TypeString, type WireMessage } from "../lib/types";
-import { recalledPlayerName, rememberPlayerName } from "../lib/uid";
+import {
+  forgetConsole,
+  forgetJoinCode,
+  recalledPlayerName,
+  rememberJoinCode,
+  rememberPlayerName,
+  savedConsole,
+  savedJoinCode,
+  takeJoinCodeFromUrl,
+} from "../lib/uid";
 import type { BridgeSession } from "../lib/use-bridge";
 import { AnswerGrid, Button, ErrorBanner, Field, Input, Panel, Shell, StatusChip, Sub, TimerBar, Title } from "./ui";
 
@@ -46,108 +55,190 @@ function useCountdown(durationSec: number | null, active: boolean, onExpire?: ()
 
 export function ConnectScreen({ session }: { session: BridgeSession }) {
   const [code, setCode] = useState("");
-  const [host, setHost] = useState("127.0.0.1");
+  const [codeLoaded, setCodeLoaded] = useState(false);
+  // No default: 127.0.0.1 is the PC itself, never the PlayStation, and sent extra phones to the wrong console.
+  const [host, setHost] = useState("");
   const [port, setPort] = useState("9066");
+  const autoTried = useRef(false);
+  const autoDiscover = useRef(false);
   const connecting = session.connection === "probing" || session.connection === "handshaking";
+
+  // The QR from the PC opens this page with #k=<code>; after that the code is remembered.
+  useEffect(() => {
+    setCode(takeJoinCodeFromUrl() ?? savedJoinCode());
+    setCodeLoaded(true);
+  }, []);
+
+  const joinConsole = (consoleHost: string, consolePort: number) => {
+    if (!code) return;
+    rememberJoinCode(code);
+    session.log(`join ${consoleHost}:${consolePort}`);
+    session.join({ code, consoleHost, consolePort });
+  };
+
+  // Automatic path: the console this phone used last time, else the only console on the Wi-Fi.
+  useEffect(() => {
+    if (!codeLoaded || !code || !session.socketOpen || autoTried.current || session.joined || connecting) return;
+    autoTried.current = true;
+    const saved = savedConsole();
+    if (saved) {
+      joinConsole(saved.host, saved.port);
+    } else {
+      autoDiscover.current = true;
+      session.discover();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [codeLoaded, code, session.socketOpen, session.joined, connecting]);
+
+  useEffect(() => {
+    if (!autoDiscover.current || session.discovering) return;
+    if (session.consoles.length === 1 && !connecting && !session.joined && !session.error) {
+      autoDiscover.current = false;
+      const only = session.consoles[0];
+      joinConsole(only.host, only.gamePort || 9066);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.consoles, session.discovering]);
+
+  const searchAgain = () => {
+    session.clearError();
+    autoDiscover.current = false;
+    session.discover();
+  };
+
+  const status = !session.socketOpen
+    ? "Łączenie z komputerem…"
+    : connecting
+      ? "Łączenie z konsolą…"
+      : session.discovering
+        ? "Szukam konsoli w sieci…"
+        : null;
 
   return (
     <Shell>
       <p className="text-xs font-semibold uppercase tracking-[0.18em] text-teal-300">Knowledge Is Power</p>
-      <Title>Connect</Title>
-      <Sub>Discover a console on this Wi-Fi, or type its IP from the PlayStation network settings. The join code is on the PC bridge window. This page does not show it.</Sub>
+      <Title>Dołącz do gry</Title>
 
-      <div className="mt-4 flex flex-wrap gap-2">
-        <StatusChip>WS {session.socketOpen ? "open" : "closed"}</StatusChip>
-        <StatusChip>{session.connection ?? "idle"}</StatusChip>
-        {session.playerId != null ? <StatusChip>Player {session.playerId}</StatusChip> : null}
-      </div>
-
-      {session.error ? (
-        <ErrorBanner {...session.error} onDismiss={session.clearError} />
+      {codeLoaded && !code ? (
+        <Panel>
+          <p className="text-base text-slate-100">Zeskanuj aparatem telefonu kod QR z ekranu komputera.</p>
+          <details>
+            <summary className="cursor-pointer text-sm text-slate-400">Nie mam kodu QR — wpiszę kod ręcznie</summary>
+            <div className="mt-3 space-y-3">
+              <Field label="Kod z komputera">
+                <Input
+                  data-testid="join-code"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value.toUpperCase().trim())}
+                  autoCapitalize="characters"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  maxLength={8}
+                  placeholder="np. V3Z8XWXU"
+                />
+              </Field>
+            </div>
+          </details>
+        </Panel>
       ) : null}
 
-      <Panel>
-        <Button variant="secondary" onClick={session.discover} disabled={session.discovering || !session.socketOpen}>
-          {session.discovering ? "Searching…" : "Discover consoles"}
-        </Button>
-        {session.consoles.length > 0 ? (
-          <ul className="space-y-2">
-            {session.consoles.map((console) => (
-              <li key={`${console.host}-${console.hostId}`}>
-                <button
-                  type="button"
-                  className="w-full border border-slate-600 bg-slate-900 px-3 py-3 text-left"
-                  onClick={() => {
-                    setHost(console.host);
-                    setPort(String(console.gamePort || 9066));
-                  }}
-                >
-                  <span className="block font-semibold text-cyan-50">{console.hostName || console.host}</span>
-                  <span className="mt-1 block font-mono text-xs text-slate-400">
-                    {console.host} · game {console.gamePort}
-                    {console.awake ? "" : " · asleep"}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-sm text-slate-400">
-            Awake consoles only. If the list stays empty, wake the PlayStation and type its IP. Guest Wi-Fi can block the phone from the PC even when the PC can see the console.
-          </p>
-        )}
-      </Panel>
-
-      <Panel>
-        <Field label="Join code">
-          <Input
-            data-testid="join-code"
-            value={code}
-            onChange={(e) => setCode(e.target.value.toUpperCase())}
-            autoCapitalize="characters"
-            autoCorrect="off"
-            spellCheck={false}
-            maxLength={8}
-            placeholder="From bridge terminal"
-          />
-        </Field>
-        <Field label="Console IP">
-          <Input
-            data-testid="console-host"
-            value={host}
-            onChange={(e) => setHost(e.target.value.trim())}
-            inputMode="decimal"
-            placeholder="192.168.x.x"
-          />
-        </Field>
-        <Field label="Game port">
-          <Input
-            data-testid="console-port"
-            value={port}
-            onChange={(e) => setPort(e.target.value.trim())}
-            inputMode="numeric"
-          />
-        </Field>
-        <Button
-          data-testid="join-button"
-          disabled={!code || !host || connecting || !session.socketOpen}
-          onClick={() =>
-            session.join({
-              code: code.trim(),
-              consoleHost: host.trim(),
-              consolePort: Number(port) || 9066,
-            })
-          }
-        >
-          {connecting ? "Connecting…" : "Join session"}
-        </Button>
-      </Panel>
+      {status ? (
+        <p className="mt-5 text-lg text-teal-100" data-testid="connect-status">
+          {status}
+        </p>
+      ) : null}
       {session.notice ? <p className="mt-3 text-sm text-amber-200">{session.notice}</p> : null}
 
-      <p className="mt-4 text-xs text-slate-500">
-        Device UID <span className="font-mono">{session.uid.slice(0, 8)}…</span> stays in localStorage for reconnect.
-        Every phone needs its own host IPv4 address (UDP 9060); the installed bridge adds one automatically.
-      </p>
+      {session.error ? <ErrorBanner {...session.error} onDismiss={session.clearError} /> : null}
+
+      {code ? (
+        <Panel>
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-teal-300/90">Konsola</p>
+          {session.consoles.length > 0 ? (
+            <ul className="space-y-2">
+              {session.consoles.map((console) => (
+                <li key={`${console.host}-${console.hostId}`}>
+                  <button
+                    type="button"
+                    disabled={connecting || !session.socketOpen}
+                    className="w-full border border-slate-600 bg-slate-900 px-3 py-3 text-left disabled:opacity-50"
+                    onClick={() => joinConsole(console.host, console.gamePort || 9066)}
+                  >
+                    <span className="block font-semibold text-cyan-50">{console.hostName || console.host}</span>
+                    <span className="mt-1 block font-mono text-xs text-slate-400">
+                      {console.host}
+                      {console.awake ? "" : " · uśpiona"}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : !session.discovering ? (
+            <p className="text-sm text-slate-400">
+              Włącz grę na PlayStation i stuknij „Szukaj konsoli”. Telefon, komputer i konsola muszą być w tej samej sieci Wi-Fi.
+            </p>
+          ) : null}
+          <Button variant="secondary" onClick={searchAgain} disabled={session.discovering || connecting || !session.socketOpen}>
+            {session.discovering ? "Szukam…" : "Szukaj konsoli"}
+          </Button>
+
+          <details open={!session.discovering && session.consoles.length === 0 && autoTried.current ? true : undefined}>
+            <summary className="cursor-pointer text-sm text-slate-400">Wpisz adres IP konsoli ręcznie</summary>
+            <div className="mt-3 space-y-3">
+              <Field label="IP konsoli">
+                <Input
+                  data-testid="console-host"
+                  value={host}
+                  onChange={(e) => setHost(e.target.value.trim())}
+                  inputMode="decimal"
+                  placeholder="192.168.x.x"
+                />
+              </Field>
+              <Field label="Port gry">
+                <Input
+                  data-testid="console-port"
+                  value={port}
+                  onChange={(e) => setPort(e.target.value.trim())}
+                  inputMode="numeric"
+                />
+              </Field>
+              <Button
+                data-testid="join-button"
+                disabled={!code || !host || connecting || !session.socketOpen}
+                onClick={() => joinConsole(host, Number(port) || 9066)}
+              >
+                {connecting ? "Łączenie…" : "Połącz"}
+              </Button>
+            </div>
+          </details>
+        </Panel>
+      ) : null}
+
+      <details className="mt-6 text-xs text-slate-500">
+        <summary className="cursor-pointer">Szczegóły techniczne</summary>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <StatusChip>WS {session.socketOpen ? "open" : "closed"}</StatusChip>
+          <StatusChip>{session.connection ?? "idle"}</StatusChip>
+          {code ? <StatusChip>kod {code}</StatusChip> : null}
+        </div>
+        <p className="mt-2">
+          ID telefonu <span className="font-mono">{session.uid.slice(0, 8)}…</span>
+        </p>
+        {code ? (
+          <button
+            type="button"
+            className="mt-2 underline"
+            onClick={() => {
+              forgetJoinCode();
+              forgetConsole();
+              setCode("");
+              autoTried.current = false;
+            }}
+          >
+            Zapomnij kod i konsolę
+          </button>
+        ) : null}
+      </details>
     </Shell>
   );
 }
@@ -155,49 +246,60 @@ export function ConnectScreen({ session }: { session: BridgeSession }) {
 export function SetupScreen({ session }: { session: BridgeSession }) {
   const [name, setName] = useState(session.playerName ?? recalledPlayerName());
   const [busy, setBusy] = useState(false);
+  const [processing, setProcessing] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<string | null>(null);
+  const [portrait, setPortrait] = useState<string | null>(null);
   const requestId = useRef(1);
 
   const available = session.avatars;
+  const avatarPending = Boolean(session.selectedAvatarId) && !session.avatarConfirmed;
 
-  async function onFile(file: File | null) {
+  async function onFile(input: HTMLInputElement) {
+    const file = input.files?.[0] ?? null;
     if (!file) return;
     setLocalError(null);
+    setProcessing(true);
+    session.log(`selfie picked: ${file.type || "?"} ${Math.round(file.size / 1024)} KB`);
     try {
-      const { base64 } = await fileToJpegBase64(file);
-      setPreview(`data:image/jpeg;base64,${base64}`);
-      return base64;
+      const { base64, bytes } = await fileToJpegBase64(file);
+      setPortrait(base64);
+      session.log(`selfie ready: 512x512 ${Math.round(bytes / 1024)} KB`);
     } catch (error) {
-      setLocalError(error instanceof Error ? error.message : "Portrait failed");
-      return null;
+      const message = error instanceof Error ? error.message : "Portrait failed";
+      setLocalError(`Nie udało się przygotować zdjęcia: ${message}`);
+      session.log(`selfie failed: ${message}`, "error");
+    } finally {
+      setProcessing(false);
+      // Lets the player pick the same file again after an error.
+      input.value = "";
     }
   }
 
   return (
     <Shell accent={tintCss(session.colour)}>
-      <Title>Player setup</Title>
+      <Title>Twój gracz</Title>
       <Sub>
-        Slot {session.slotId ?? "—"} · Player {session.playerId ?? "—"}
-        {session.rejoining ? " · rejoining" : ""}
+        Gracz {session.playerId ?? "—"}
+        {session.rejoining ? " · powrót do gry" : ""}
       </Sub>
       {session.error ? <ErrorBanner {...session.error} onDismiss={session.clearError} /> : null}
+      {session.notice ? <p className="mt-3 text-sm text-amber-200">{session.notice}</p> : null}
 
       <Panel>
-        <Field label="Display name">
+        <Field label="Imię">
           <Input
             data-testid="player-name"
             value={name}
             maxLength={16}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Your name"
+            placeholder="Twoje imię"
           />
         </Field>
 
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-teal-300/90">Avatar</p>
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-teal-300/90">Postać</p>
           {available.length === 0 ? (
-            <p className="mt-2 text-sm text-slate-400">Waiting for avatar list from the console…</p>
+            <p className="mt-2 text-sm text-slate-400">Czekam na listę postaci z konsoli…</p>
           ) : (
             <div className="mt-2 grid grid-cols-2 gap-2">
               {available.map((avatar) => {
@@ -209,6 +311,7 @@ export function SetupScreen({ session }: { session: BridgeSession }) {
                     data-testid={`avatar-${avatar.AvatarID}`}
                     disabled={!avatar.Available && !selected}
                     onClick={() => {
+                      if (selected) return;
                       if (session.selectedAvatarId && session.selectedAvatarId !== avatar.AvatarID) {
                         session.command({
                           TypeString: TypeString.ClientRequestAvatar,
@@ -229,93 +332,97 @@ export function SetupScreen({ session }: { session: BridgeSession }) {
                     } disabled:opacity-40`}
                   >
                     {avatar.AvatarID}
-                    {!avatar.Available ? " (taken)" : ""}
+                    {selected && !session.avatarConfirmed ? " …" : ""}
+                    {!avatar.Available && !selected ? " (zajęta)" : ""}
                   </button>
                 );
               })}
             </div>
           )}
+          {avatarPending ? <p className="mt-2 text-xs text-slate-400">Konsola potwierdza postać…</p> : null}
         </div>
 
-        <Field label="Selfie (optional)">
+        <Field label="Selfie (opcjonalnie)">
           <input
             data-testid="portrait-input"
             type="file"
             accept="image/*"
             capture="user"
+            disabled={processing}
             className="block w-full text-sm text-slate-300 file:mr-3 file:border-0 file:bg-teal-800 file:px-3 file:py-2 file:text-teal-50"
-            onChange={async (e) => {
-              const file = e.target.files?.[0] ?? null;
-              const base64 = await onFile(file);
-              if (base64) (e.target as HTMLInputElement).dataset.ready = base64;
-            }}
+            onChange={(e) => void onFile(e.currentTarget)}
           />
         </Field>
-        {preview ? (
+        {processing ? <p className="text-sm text-slate-300">Przygotowuję zdjęcie…</p> : null}
+        {portrait ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={preview} alt="Portrait preview" className="mx-auto h-28 w-28 object-cover" />
+          <img src={`data:image/jpeg;base64,${portrait}`} alt="Podgląd selfie" className="mx-auto h-28 w-28 object-cover" />
         ) : null}
         {localError ? <p className="text-sm text-rose-300">{localError}</p> : null}
 
         <Button
           data-testid="join-game-button"
-          disabled={!name.trim() || !session.selectedAvatarId || busy}
+          disabled={!name.trim() || !session.selectedAvatarId || !session.avatarConfirmed || busy || processing}
           onClick={async () => {
             setBusy(true);
             setLocalError(null);
-            rememberPlayerName(name.trim());
-            session.setLocalPlayerName(name.trim());
+            const playerName = name.trim();
+            rememberPlayerName(playerName);
+            session.setLocalPlayerName(playerName);
             try {
-              const input = document.querySelector<HTMLInputElement>('[data-testid="portrait-input"]');
-              const ready = input?.dataset.ready;
-              if (ready) {
-                session.sendPortrait(name.trim(), ready);
-              } else {
-                session.command({
-                  TypeString: TypeString.ClientPlayerProfile,
-                  playerName: name.trim(),
-                  uppercasePlayerName: name.trim().toUpperCase(),
-                  deviceCultureName: "en-US",
-                  playerCardId: session.selectedAvatarId,
-                });
-                session.markProfileSubmitted();
-              }
+              // Android always sends a picture (its stock one without a selfie). A profile with no
+              // picture at all is something the game never got from the official app.
+              const image = portrait ?? (await stubPortraitBase64());
+              session.log(`profile: name="${playerName}" avatar=${session.selectedAvatarId} selfie=${portrait ? "yes" : "stock"}`);
+              session.sendPortrait(playerName, image);
             } catch (error) {
-              setLocalError(error instanceof Error ? error.message : "Join failed");
+              const message = error instanceof Error ? error.message : "Join failed";
+              setLocalError(message);
+              session.log(`profile failed: ${message}`, "error");
             } finally {
               setBusy(false);
             }
           }}
         >
-          {busy ? "Sending…" : "Join as this player"}
+          {busy ? "Wysyłanie…" : "Dołącz jako ten gracz"}
         </Button>
       </Panel>
 
-      <p className="mt-3 text-xs text-slate-500">
-        Portrait uses the system camera / file picker, then client-side JPEG. getUserMedia is not required.
-        Costume masks are not supported.
-      </p>
       <Button variant="ghost" className="mt-3" onClick={session.disconnect}>
-        Disconnect
+        Rozłącz
       </Button>
     </Shell>
   );
 }
 
 export function LobbyScreen({ session }: { session: BridgeSession }) {
+  const [pressed, setPressed] = useState(false);
+  useEffect(() => {
+    if (!session.readyEnabled) setPressed(false);
+  }, [session.readyEnabled]);
+
   return (
     <Shell accent={tintCss(session.colour)}>
-      <Title>Lobby</Title>
-      <Sub>
-        {session.playerName ?? session.displayName ?? "Player"} · slot {session.slotId ?? "—"}
-      </Sub>
+      <Title>Poczekalnia</Title>
+      <Sub>{session.playerName ?? session.displayName ?? "Gracz"}</Sub>
       <Panel>
-        <p className="text-sm text-slate-300">Waiting for the host. Press start when the console enables it.</p>
+        {session.readyEnabled ? (
+          <p className="text-sm text-slate-300">Wszyscy gotowi? Naciśnij Start, żeby zacząć grę.</p>
+        ) : (
+          <p className="text-sm text-slate-300">
+            Czekaj, aż wszyscy gracze dołączą. Przycisk Start zadziała, gdy konsola na to pozwoli.
+          </p>
+        )}
         <Button
           data-testid="start-button"
-          onClick={() => session.command({ TypeString: TypeString.StartGame, Response: 9 })}
+          disabled={!session.readyEnabled || pressed}
+          onClick={() => {
+            setPressed(true);
+            session.log("start pressed");
+            session.command({ TypeString: TypeString.StartGame, Response: 9 });
+          }}
         >
-          Start / ready
+          {pressed ? "Wysłano — patrz na TV" : "Start"}
         </Button>
       </Panel>
       {session.notice ? <p className="mt-3 text-sm text-amber-200">{session.notice}</p> : null}
@@ -367,13 +474,16 @@ export function CategoryScreen({ session }: { session: BridgeSession }) {
       <Sub>{header}</Sub>
       {!enabled ? <p className="mt-2 text-sm text-amber-200">Waiting for console to request a choice…</p> : null}
       <AnswerGrid
-        answers={choices.map((c) => ({ id: c.DoorIndex, label: c.DisplayText }))}
+        // The console wants the position in CategoryChoices (0..3), like CategorySelectionFragment
+        // sends; DoorIndex is a different number (seen up to 8) and crashes the game (CE-34878-0).
+        answers={choices.map((c, index) => ({ id: index, label: c.DisplayText }))}
         disabled={!enabled || picked != null}
         selected={picked}
         onSelect={(id) => {
-          const door = Number(id);
-          setPicked(door);
-          session.command({ TypeString: TypeString.ClientCategorySelectChoice, ChosenCategoryIndex: door });
+          const index = Number(id);
+          setPicked(index);
+          session.log(`category picked: #${index} "${choices[index]?.DisplayText}" (door ${choices[index]?.DoorIndex})`);
+          session.command({ TypeString: TypeString.ClientCategorySelectChoice, ChosenCategoryIndex: index });
         }}
       />
     </Shell>

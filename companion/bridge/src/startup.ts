@@ -32,13 +32,13 @@ export function listenBridge(bridge: BridgeHandle, host: string, port: number): 
 }
 
 export function printStartupBanner(bridge: BridgeHandle, port: number): void {
-  const urls = lanHttpUrls(port);
+  const urls = lanHttpUrls(port).map((url) => `${url}#k=${bridge.joinCode}`);
   console.log("");
   console.log("Knowledge Is Power bridge");
   console.log(`Join code: ${bridge.joinCode}`);
   console.log("");
   console.log(`On this PC, open http://127.0.0.1:${port}/host`);
-  console.log("The join code stays on this PC. The QR code contains only the phone URL.");
+  console.log("The QR code carries the join code: scanning it is enough.");
   console.log("UDP 9060 stays closed until a phone joins with that code.");
   console.log("");
   if (urls.length === 0) {

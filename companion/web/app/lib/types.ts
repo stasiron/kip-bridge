@@ -113,6 +113,7 @@ export interface BridgeSnapshotFrame {
   decades: boolean;
   gameId: string | null;
   selectedAvatarId: string | null;
+  avatarConfirmed?: boolean;
   playerName: string | null;
   avatars: WireMessage[];
   images: { guid: string; bytes: number }[];
@@ -225,7 +226,12 @@ export function errorHint(code: string): string {
     slots_unavailable: "More phones need the bridge installed with KIP-Bridge-Setup.exe.",
     slot_add_failed: "The bridge could not add a seat for another phone.",
     udp_bind_failed: "UDP 9060 is already taken on that address.",
-    connect_timeout: "Console did not complete the handshake.",
+    connect_timeout:
+      "Konsola nie odpowiedziała. Jeśli ten telefon przed chwilą grał, konsola mogła jeszcze nie zauważyć, że wyszedł: odczekaj minutę i stuknij konsolę ponownie.",
+    avatar_not_confirmed: "Wait until the console confirms your avatar, or pick another one.",
+    bad_command: "Ten wybór nie został wysłany, bo wywaliłby grę. Zgłoś to razem z plikiem bledy z folderu Logi.",
+    join_timeout: "Joining took too long. Check the [playlink] lines in the PC bridge window.",
+    socket_error: "Lost the connection to the PC bridge; reconnecting.",
     not_connected: "Wait until the console acknowledges the session.",
     ack_timeout: "Console did not acknowledge a command. Session stays up; command was not resent.",
     nack: "Console sent a NACK. Session stays up; command was not resent.",

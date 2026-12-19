@@ -73,96 +73,108 @@ sealed class MainForm : Form
 {
     public const string MutexName = "Local\\KIP-Browser-Bridge-Host";
     const string HostUrl = "http://127.0.0.1:8787/host";
+    const string StatusUrl = "http://127.0.0.1:8787/api/status";
 
     readonly Label statusLabel;
-    readonly Label codeLabel;
+    readonly Label playersLabel;
     readonly TextBox logBox;
-    readonly Button startButton;
-    readonly Button stopButton;
-    readonly Button openButton;
+    readonly Panel logHost;
+    readonly CheckBox detailsBox;
+    readonly Button qrButton;
+    readonly Button powerButton;
+    readonly Button logsButton;
+    readonly System.Windows.Forms.Timer statusTimer;
     readonly string dir;
     readonly string nodePath;
     readonly string scriptPath;
+    readonly string logDir;
 
     Process child;
     IntPtr job = IntPtr.Zero;
     string joinCode = "";
     bool openingBrowser;
+    bool polling;
 
     public MainForm()
     {
         dir = AppDomain.CurrentDomain.BaseDirectory;
         nodePath = Path.Combine(dir, "node.exe");
         scriptPath = Path.Combine(dir, "bridge.cjs");
+        logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KIP-Bridge", "logs");
 
-        Text = "Knowledge Is Power — most PC";
-        Width = 520;
-        Height = 480;
-        MinimumSize = new Size(420, 360);
+        Text = "Knowledge Is Power";
+        Width = 460;
+        Height = 300;
+        MinimumSize = new Size(420, 280);
         StartPosition = FormStartPosition.CenterScreen;
-        Font = new Font("Segoe UI", 10f);
+        Font = new Font("Segoe UI", 11f);
         BackColor = Color.FromArgb(7, 20, 31);
         ForeColor = Color.FromArgb(231, 246, 248);
         FormClosing += OnFormClosing;
 
         var title = new Label
         {
-            Text = "Most Knowledge Is Power",
+            Text = "Knowledge Is Power",
             AutoSize = false,
             Dock = DockStyle.Top,
-            Height = 36,
-            Font = new Font("Segoe UI", 16f, FontStyle.Bold),
+            Height = 44,
+            Font = new Font("Segoe UI", 18f, FontStyle.Bold),
             Padding = new Padding(16, 12, 16, 0),
         };
 
         statusLabel = new Label
         {
-            Text = "Gotowy. Naciśnij Włącz.",
+            Text = "Uruchamianie…",
             AutoSize = false,
             Dock = DockStyle.Top,
-            Height = 28,
-            Padding = new Padding(16, 4, 16, 0),
+            Height = 32,
+            Font = new Font("Segoe UI", 13f),
+            Padding = new Padding(16, 6, 16, 0),
         };
 
-        codeLabel = new Label
+        playersLabel = new Label
         {
-            Text = "Kod: —",
+            Text = "",
             AutoSize = false,
             Dock = DockStyle.Top,
-            Height = 48,
-            Font = new Font("Consolas", 22f, FontStyle.Bold),
+            Height = 30,
+            ForeColor = Color.FromArgb(150, 210, 220),
             Padding = new Padding(16, 4, 16, 0),
         };
 
         var buttonRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 52,
-            Padding = new Padding(12, 8, 12, 8),
+            Height = 58,
+            Padding = new Padding(12, 10, 12, 6),
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
         };
 
-        startButton = MakeButton("Włącz", Color.FromArgb(16, 90, 70));
-        stopButton = MakeButton("Wyłącz", Color.FromArgb(120, 40, 40));
-        openButton = MakeButton("Otwórz QR / kod", Color.FromArgb(16, 60, 90));
-        stopButton.Enabled = false;
-        openButton.Enabled = false;
-        startButton.Click += (_, __) => StartBridge();
-        stopButton.Click += (_, __) => StopBridge("Zatrzymane.");
-        openButton.Click += (_, __) => OpenHostPage();
-        buttonRow.Controls.Add(startButton);
-        buttonRow.Controls.Add(stopButton);
-        buttonRow.Controls.Add(openButton);
-
-        var hint = new Label
+        qrButton = MakeButton("Pokaż kod QR", Color.FromArgb(16, 110, 80), 150);
+        powerButton = MakeButton("Wyłącz", Color.FromArgb(120, 40, 40), 110);
+        logsButton = MakeButton("Logi", Color.FromArgb(30, 60, 85), 90);
+        qrButton.Enabled = false;
+        qrButton.Click += (_, __) => OpenHostPage();
+        powerButton.Click += (_, __) =>
         {
-            Text = "1. Włącz  2. Zezwól na sieć prywatną jeśli Windows zapyta  3. Telefon skanuje QR i wpisuje kod  4. Wyłącz na koniec",
-            AutoSize = false,
-            Dock = DockStyle.Top,
-            Height = 48,
-            Padding = new Padding(16, 4, 16, 0),
+            if (child != null && !child.HasExited) StopBridge("Most wyłączony.");
+            else StartBridge();
         };
+        logsButton.Click += (_, __) => OpenLogFolder();
+        buttonRow.Controls.Add(qrButton);
+        buttonRow.Controls.Add(powerButton);
+        buttonRow.Controls.Add(logsButton);
+
+        detailsBox = new CheckBox
+        {
+            Text = "Pokaż szczegóły (dla naprawiania błędów)",
+            Dock = DockStyle.Top,
+            Height = 30,
+            Padding = new Padding(16, 0, 16, 0),
+            ForeColor = Color.FromArgb(150, 180, 190),
+        };
+        detailsBox.CheckedChanged += (_, __) => ToggleDetails();
 
         logBox = new TextBox
         {
@@ -176,36 +188,46 @@ sealed class MainForm : Form
             BorderStyle = BorderStyle.FixedSingle,
         };
 
-        var logHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 8, 16, 16) };
+        logHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 4, 16, 16), Visible = false };
         logHost.Controls.Add(logBox);
 
         Controls.Add(logHost);
-        Controls.Add(hint);
+        Controls.Add(detailsBox);
         Controls.Add(buttonRow);
-        Controls.Add(codeLabel);
+        Controls.Add(playersLabel);
         Controls.Add(statusLabel);
         Controls.Add(title);
+
+        statusTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+        statusTimer.Tick += (_, __) => PollStatus();
+        statusTimer.Start();
 
         Shown += (_, __) =>
         {
             if (!FolderLooksComplete())
             {
-                statusLabel.Text = "Folder niekompletny.";
-                AppendLog("Brakuje node.exe, bridge.cjs albo web\\index.html. Rozpakuj cały folder zip.");
-                startButton.Enabled = false;
+                statusLabel.Text = "Brakuje plików programu.";
+                AppendLog("Brakuje node.exe, bridge.cjs albo web\\index.html. Zainstaluj program ponownie.");
+                powerButton.Enabled = false;
                 return;
             }
             StartBridge();
         };
     }
 
-    static Button MakeButton(string text, Color back)
+    void ToggleDetails()
+    {
+        logHost.Visible = detailsBox.Checked;
+        Height = detailsBox.Checked ? 560 : 300;
+    }
+
+    static Button MakeButton(string text, Color back, int width)
     {
         return new Button
         {
             Text = text,
-            Width = 140,
-            Height = 34,
+            Width = width,
+            Height = 38,
             FlatStyle = FlatStyle.Flat,
             BackColor = back,
             ForeColor = Color.White,
@@ -227,7 +249,7 @@ sealed class MainForm : Form
         {
             MessageBox.Show(
                 this,
-                "Folder niekompletny. Trzymaj KIP-Bridge.exe obok node.exe, bridge.cjs i folderu web.",
+                "Brakuje plików programu. Zainstaluj go ponownie.",
                 Text,
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
@@ -235,10 +257,10 @@ sealed class MainForm : Form
         }
 
         joinCode = "";
-        codeLabel.Text = "Kod: …";
         openingBrowser = false;
         logBox.Clear();
         AppendLog("Uruchamianie mostu…");
+        statusLabel.Text = "Uruchamianie…";
 
         EnsureJob();
         var start = new ProcessStartInfo
@@ -280,7 +302,7 @@ sealed class MainForm : Form
             if (!child.Start())
             {
                 AppendLog("Nie udało się uruchomić node.exe.");
-                statusLabel.Text = "Błąd startu.";
+                statusLabel.Text = "Nie udało się uruchomić.";
                 child = null;
                 return;
             }
@@ -290,15 +312,13 @@ sealed class MainForm : Form
             }
             child.BeginOutputReadLine();
             child.BeginErrorReadLine();
-            startButton.Enabled = false;
-            stopButton.Enabled = true;
-            openButton.Enabled = true;
-            statusLabel.Text = "Most działa. Czekam na kod…";
+            powerButton.Text = "Wyłącz";
+            powerButton.BackColor = Color.FromArgb(120, 40, 40);
         }
         catch (Exception ex)
         {
             AppendLog("Błąd: " + ex.Message);
-            statusLabel.Text = "Błąd startu.";
+            statusLabel.Text = "Nie udało się uruchomić.";
             child = null;
         }
     }
@@ -310,8 +330,8 @@ sealed class MainForm : Form
         if (match.Success)
         {
             joinCode = match.Groups[1].Value;
-            codeLabel.Text = "Kod: " + joinCode;
-            statusLabel.Text = "Most działa. Kod jest też na stronie hosta.";
+            statusLabel.Text = "Działa — zeskanuj kod QR telefonem";
+            qrButton.Enabled = true;
             if (!openingBrowser)
             {
                 openingBrowser = true;
@@ -321,8 +341,57 @@ sealed class MainForm : Form
         if (line.IndexOf("already in use", StringComparison.OrdinalIgnoreCase) >= 0
             || line.IndexOf("EADDRINUSE", StringComparison.OrdinalIgnoreCase) >= 0)
         {
-            statusLabel.Text = "Port 8787 zajęty. Wyłącz drugą kopię mostu.";
+            statusLabel.Text = "Most już działa w innym oknie.";
         }
+        if (line.StartsWith("[phone]", StringComparison.Ordinal) || line.IndexOf(" error ", StringComparison.Ordinal) >= 0)
+        {
+            playersLabel.Text = "Ostatni błąd: " + Shorten(line, 70) + "  (szczegóły: Logi)";
+        }
+    }
+
+    static string Shorten(string text, int max)
+    {
+        return text.Length <= max ? text : text.Substring(0, max) + "…";
+    }
+
+    /// <summary>Shows how many phones are connected, from the bridge's own status page.</summary>
+    void PollStatus()
+    {
+        if (polling || child == null || child.HasExited || string.IsNullOrEmpty(joinCode)) return;
+        polling = true;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            string text = null;
+            try
+            {
+                var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(StatusUrl);
+                request.Timeout = 1500;
+                request.Proxy = null;
+                using (var response = request.GetResponse())
+                using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                {
+                    var body = reader.ReadToEnd();
+                    var m = Regex.Match(body, "\"active\"\\s*:\\s*(\\d+)");
+                    if (m.Success) text = "Podłączone telefony: " + m.Groups[1].Value;
+                }
+            }
+            catch
+            {
+                // Status is informative only.
+            }
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    polling = false;
+                    if (text != null && !playersLabel.Text.StartsWith("Ostatni błąd", StringComparison.Ordinal)) playersLabel.Text = text;
+                }));
+            }
+            catch (InvalidOperationException)
+            {
+                // Form already gone.
+            }
+        });
     }
 
     void OnBridgeExited()
@@ -337,10 +406,15 @@ sealed class MainForm : Form
             // ignored
         }
         child = null;
-        startButton.Enabled = true;
-        stopButton.Enabled = false;
+        qrButton.Enabled = false;
+        powerButton.Text = "Włącz";
+        powerButton.BackColor = Color.FromArgb(16, 90, 70);
+        playersLabel.Text = "";
         if (string.IsNullOrEmpty(joinCode))
-            statusLabel.Text = "Most się zatrzymał (kod " + code + ").";
+        {
+            statusLabel.Text = "Most się zatrzymał (kod " + code + "). Kliknij Logi.";
+            detailsBox.Checked = true;
+        }
         else
             statusLabel.Text = "Most wyłączony.";
         AppendLog("Proces mostu zakończony.");
@@ -372,8 +446,10 @@ sealed class MainForm : Form
         }
         // taskkill /F gives the bridge no chance to drop its extra addresses.
         RunSlotTask("RemoveSlots");
-        startButton.Enabled = true;
-        stopButton.Enabled = false;
+        qrButton.Enabled = false;
+        powerButton.Text = "Włącz";
+        powerButton.BackColor = Color.FromArgb(16, 90, 70);
+        playersLabel.Text = "";
         statusLabel.Text = status;
         AppendLog(status);
     }
@@ -443,6 +519,21 @@ sealed class MainForm : Form
         }
     }
 
+    void OpenLogFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(logDir);
+            Process.Start(new ProcessStartInfo { FileName = logDir, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppendLog("Nie otwarto folderu logów: " + ex.Message);
+            AppendLog("Logi są w: " + logDir);
+            detailsBox.Checked = true;
+        }
+    }
+
     void EnsureJob()
     {
         if (job != IntPtr.Zero) return;
@@ -463,6 +554,7 @@ sealed class MainForm : Form
 
     void OnFormClosing(object sender, FormClosingEventArgs e)
     {
+        statusTimer.Stop();
         StopBridge("Zamykanie…");
         if (job != IntPtr.Zero)
         {
