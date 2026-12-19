@@ -265,6 +265,11 @@ export function useBridge(): BridgeSession {
 
   const categoryRef = useRef<WireMessage | null>(null);
   categoryRef.current = category;
+  // Read by the join timer, which runs outside React's render cycle.
+  const joinedRef = useRef(false);
+  useEffect(() => {
+    joinedRef.current = joined;
+  }, [joined]);
 
   const applyScreen = useCallback((message: WireMessage, fromSnapshot = false) => {
     setLastScreen(message);
@@ -475,6 +480,11 @@ export function useBridge(): BridgeSession {
           break;
         }
         case "bridge.snapshot":
+          // A snapshot means the bridge reattached this phone to its running session (page
+          // reload, camera, locked screen). The join succeeded: the 30 s join timer must stop,
+          // or it later disconnects a live player in the middle of the game.
+          clearJoinTimer();
+          joinedRef.current = true;
           applySnapshot(frame as unknown as BridgeSnapshotFrame);
           break;
         case "bridge.event":
@@ -641,6 +651,8 @@ export function useBridge(): BridgeSession {
         joinTimer.current = null;
         // Still not assigned: give up so the button works again and say why.
         if (joinPayloadRef.current !== input) return;
+        // Never end a session that is already playing.
+        if (joinedRef.current) return;
         const ws = wsRef.current;
         if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "bridge.disconnect" }));
         abandonJoin();
