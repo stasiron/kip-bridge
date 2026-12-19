@@ -14,6 +14,7 @@ import {
   takeJoinCodeFromUrl,
 } from "../lib/uid";
 import type { BridgeSession } from "../lib/use-bridge";
+import { EffectAnswerBoard, PENALTY_MS, PenaltyOverlay, effectsFrom, type PowerStack } from "./powers";
 import { AnswerGrid, Button, ErrorBanner, Field, Input, Panel, Shell, StatusChip, Sub, TimerBar, Title } from "./ui";
 
 function tintCss(message: WireMessage | null): string | undefined {
@@ -543,52 +544,112 @@ export function TriviaScreen({ session }: { session: BridgeSession }) {
   const message = session.trivia;
   const questionId = String(message?.QuestionID ?? "");
   const duration = Number(message?.QuestionDuration ?? 0);
-  const answers = (message?.Answers as { DisplayIndex: number; DisplayText: string }[] | undefined) ?? [];
-  const powers = (message?.PowerPlays as { PowerType: number; Count: number }[] | undefined) ?? [];
+  const answers = (message?.Answers as { DisplayIndex: number; DisplayText: string; IsCorrect?: boolean }[] | undefined) ?? [];
+  const powers = useMemo(() => (message?.PowerPlays as PowerStack[] | undefined) ?? [], [message]);
+  const players = (message?.PowerPlayPlayers as { SlotIndex: number; Name: string }[] | undefined) ?? [];
+  const isFinal = Number(message?.RoundType) === 5;
+  const effects = useMemo(() => effectsFrom(powers), [powers]);
   const [chosen, setChosen] = useState<number | null>(null);
+  const [penalty, setPenalty] = useState<"bomb" | "wrong" | null>(null);
   const startedAt = useRef(performance.now());
   const submitted = useRef(false);
+  const wrongAnswers = useRef(0);
+  const penaltyTimer = useRef<number | null>(null);
+  // A new question seeds new ice cracks, bites and bombs.
+  const seed = useMemo(() => {
+    let hash = 7;
+    for (const char of questionId) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    return hash;
+  }, [questionId]);
 
   useEffect(() => {
     startedAt.current = performance.now();
     submitted.current = false;
+    wrongAnswers.current = 0;
     setChosen(null);
+    setPenalty(null);
+    if (powers.length > 0) {
+      session.log(`trivia ${questionId} effects ${JSON.stringify(effects)} from ${JSON.stringify(powers)}`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [questionId]);
 
-  const remaining = useCountdown(duration, chosen == null && Boolean(questionId));
+  useEffect(() => () => {
+    if (penaltyTimer.current) window.clearTimeout(penaltyTimer.current);
+  }, []);
 
-  function submit(index: number) {
+  function submit(index: number, answerTime?: number) {
     if (submitted.current) return;
     submitted.current = true;
     setChosen(index);
-    const answerTime = Math.min(duration, Math.max(0, (performance.now() - startedAt.current) / 1000));
+    const elapsed = answerTime ?? Math.min(duration, Math.max(0, (performance.now() - startedAt.current) / 1000));
     session.command({
       TypeString: TypeString.ClientTriviaAnswer,
       ChosenAnswerDisplayIndex: index,
-      AnswerTime: answerTime,
-      NumWrongAnswers: 0,
+      AnswerTime: elapsed,
+      NumWrongAnswers: wrongAnswers.current,
       _questionId: questionId,
     });
   }
 
+  function startPenalty(kind: "bomb" | "wrong") {
+    setPenalty(kind);
+    if (penaltyTimer.current) window.clearTimeout(penaltyTimer.current);
+    penaltyTimer.current = window.setTimeout(() => setPenalty(null), PENALTY_MS);
+  }
+
+  // Android sends "no answer" (-1) itself when the time runs out.
+  const remaining = useCountdown(duration, chosen == null && Boolean(questionId), () => submit(-1, duration));
+
+  function choose(index: number) {
+    if (submitted.current || penalty) return;
+    const answer = answers.find((a) => a.DisplayIndex === index);
+    // In the final round a wrong answer costs 1.9 s and you may try again.
+    if (isFinal && answer && answer.IsCorrect === false) {
+      wrongAnswers.current += 1;
+      startPenalty("wrong");
+      return;
+    }
+    submit(index);
+  }
+
+  const culpritNames = Array.from(
+    new Set(
+      powers.flatMap((p) => p.Culprits ?? []).map((slot) => players.find((player) => player.SlotIndex === slot)?.Name).filter(Boolean),
+    ),
+  );
+
   return (
     <Shell accent={tintCss(message)}>
-      <Title>Trivia</Title>
+      <Title>{isFinal ? "Finał" : "Pytanie"}</Title>
       <Sub>{String(message?.QuestionText ?? "")}</Sub>
       <TimerBar remaining={remaining} total={duration || 1} />
       {powers.length > 0 ? (
-        <p className="mt-2 text-xs text-amber-200">
-          Active powers:{" "}
-          {powers.map((p) => `${POWER_TYPE_LABELS[p.PowerType] ?? p.PowerType}×${p.Count}`).join(", ")}
+        <p data-testid="trivia-powers" className="mt-2 border border-amber-500/40 bg-amber-950/40 px-3 py-2 text-sm text-amber-100">
+          Dostajesz: {powers.map((p) => `${POWER_TYPE_LABELS[p.PowerType] ?? `moc ${p.PowerType}`}${p.Count > 1 ? ` ×${p.Count}` : ""}`).join(", ")}
+          {culpritNames.length > 0 ? ` (od: ${culpritNames.join(", ")})` : ""}
         </p>
       ) : null}
-      <AnswerGrid
-        answers={answers.map((a) => ({ id: a.DisplayIndex, label: a.DisplayText }))}
-        disabled={chosen != null}
+      {isFinal ? <p className="mt-2 text-xs text-rose-200">Finał: zła odpowiedź blokuje na chwilę, ale możesz próbować dalej.</p> : null}
+      <EffectAnswerBoard
+        answers={answers
+          .slice()
+          .sort((a, b) => a.DisplayIndex - b.DisplayIndex)
+          .map((a) => ({ id: a.DisplayIndex, label: a.DisplayText }))}
+        effects={effects}
+        disabled={chosen != null || penalty != null}
         selected={chosen}
-        onSelect={(id) => submit(Number(id))}
+        seed={seed}
+        onSelect={choose}
+        onBombExploded={() => {
+          session.log(`trivia ${questionId} bomb exploded`);
+          startPenalty("bomb");
+        }}
       />
-      {chosen != null ? <p className="mt-3 text-sm text-teal-200">Answer sent. Wait for the TV.</p> : null}
+      {chosen != null ? (
+        <p className="mt-3 text-sm text-teal-200">{chosen === -1 ? "Czas minął." : "Odpowiedź wysłana. Patrz na telewizor."}</p>
+      ) : null}
+      {penalty ? <PenaltyOverlay kind={penalty} /> : null}
     </Shell>
   );
 }
@@ -636,8 +697,8 @@ export function PowerPlayScreen({ session }: { session: BridgeSession }) {
 
   return (
     <Shell>
-      <Title>Power play</Title>
-      <Sub>Pick a power. Empty choice (−1) is sent by the bridge if the console requests a choice and none was made.</Sub>
+      <Title>Wybierz moc</Title>
+      <Sub>Wybierz, czym chcesz utrudnić życie innym.</Sub>
       <div className="mt-4 grid gap-2">
         {plays.map((play) => (
           <button
@@ -653,27 +714,27 @@ export function PowerPlayScreen({ session }: { session: BridgeSession }) {
               picked === play.DisplayIndex ? "border-coral-400 bg-coral-500/20" : "border-slate-600 bg-slate-900"
             }`}
           >
-            <span className="font-semibold">{POWER_TYPE_LABELS[play.PowerType] ?? `Power ${play.PowerType}`}</span>
+            <span className="font-semibold">{POWER_TYPE_LABELS[play.PowerType] ?? `Moc ${play.PowerType}`}</span>
             <span className="mt-1 block text-xs text-slate-400">
-              targetCount {play.TargetCount} · listed [{(play.PowerPlayTargets ?? []).join(", ")}]
+              {play.TargetCount > 1 ? "Na wszystkich" : play.TargetCount === 1 ? "Na jedną osobę" : "Działa od razu"}
             </span>
           </button>
         ))}
       </div>
       {mode === "everyone" && selected && !sent ? (
         <Panel>
-          <p className="text-sm text-slate-300">Confirm multi-target (Everyone). Echoes server PowerPlayTargets only.</p>
+          <p className="text-sm text-slate-300">Ta moc trafia we wszystkich.</p>
           <Button
             data-testid="power-everyone"
             onClick={() => sendChoice(selected.DisplayIndex, [...(selected.PowerPlayTargets ?? [])])}
           >
-            Everyone
+            Użyj na wszystkich
           </Button>
         </Panel>
       ) : null}
       {mode === "single" && selected && !sent ? (
         <Panel>
-          <p className="text-sm text-slate-300">Choose one target from the console list</p>
+          <p className="text-sm text-slate-300">Na kogo?</p>
           <div className="grid gap-2">
             {candidates.map((player) => (
               <button
@@ -683,93 +744,234 @@ export function PowerPlayScreen({ session }: { session: BridgeSession }) {
                 className="min-h-12 border border-slate-600 px-3 py-2 text-left"
                 onClick={() => sendChoice(selected.DisplayIndex, [player.SlotIndex])}
               >
-                {player.Name} (slot {player.SlotIndex}){player.Self ? " · you" : ""}
+                {player.Name}{player.Self ? " (ty)" : ""}
               </button>
             ))}
           </div>
         </Panel>
       ) : null}
-      {sent ? <p className="mt-3 text-sm text-teal-200">Power choice sent.</p> : null}
+      {sent ? <p className="mt-3 text-sm text-teal-200">Wybrane. Patrz na telewizor.</p> : null}
     </Shell>
   );
 }
 
+type LinkItem = { DisplayText: string; AnswerID: string; Direction: number; MatchIndex: number };
+
+/**
+ * Android LinkingPairsFragment: "...AnswerA01" pairs with "...AnswerB01" (the part after
+ * "Answer" minus its first letter). MatchIndex is only the order items are dealt in.
+ */
+export function linkMatchKey(answerId: string): string {
+  const at = answerId.indexOf("Answer");
+  if (at < 0) return answerId;
+  const after = answerId.slice(at + "Answer".length);
+  return after.length >= 2 ? after.slice(1) : answerId;
+}
+
+const LINK_SLOTS = 3;
+
+type LinkBoard = { left: (LinkItem | null)[]; right: (LinkItem | null)[]; leftQueue: LinkItem[]; rightQueue: LinkItem[] };
+
+function shuffledEmpty(slots: (LinkItem | null)[]): number[] {
+  return slots
+    .map((item, index) => (item ? -1 : index))
+    .filter((index) => index >= 0)
+    .sort(() => Math.random() - 0.5);
+}
+
+/** Deal up to three items per column; make sure at least one visible pair can be linked. */
+function dealLinks(board: LinkBoard): LinkBoard {
+  const left = board.left.slice();
+  const right = board.right.slice();
+  const leftQueue = board.leftQueue.slice();
+  const rightQueue = board.rightQueue.slice();
+  for (const index of shuffledEmpty(left)) if (leftQueue.length) left[index] = leftQueue.shift()!;
+  for (const index of shuffledEmpty(right)) if (rightQueue.length) right[index] = rightQueue.shift()!;
+  const leftKeys = new Set(left.filter(Boolean).map((item) => linkMatchKey(item!.AnswerID)));
+  const visibleMatch = right.some((item) => item && leftKeys.has(linkMatchKey(item.AnswerID)));
+  if (!visibleMatch) {
+    // Swap in the partner of a visible item from the queue, as Android's ensureMatch does.
+    for (const item of left) {
+      if (!item) continue;
+      const at = rightQueue.findIndex((candidate) => linkMatchKey(candidate.AnswerID) === linkMatchKey(item.AnswerID));
+      const slot = right.findIndex((candidate) => candidate != null);
+      if (at >= 0) {
+        const [match] = rightQueue.splice(at, 1);
+        if (slot >= 0) rightQueue.push(right[slot]!);
+        right[slot >= 0 ? slot : right.findIndex((candidate) => candidate == null)] = match;
+        return { left, right, leftQueue, rightQueue };
+      }
+    }
+    for (const item of right) {
+      if (!item) continue;
+      const at = leftQueue.findIndex((candidate) => linkMatchKey(candidate.AnswerID) === linkMatchKey(item.AnswerID));
+      const slot = left.findIndex((candidate) => candidate != null);
+      if (at >= 0) {
+        const [match] = leftQueue.splice(at, 1);
+        if (slot >= 0) leftQueue.push(left[slot]!);
+        left[slot >= 0 ? slot : left.findIndex((candidate) => candidate == null)] = match;
+        return { left, right, leftQueue, rightQueue };
+      }
+    }
+  }
+  return { left, right, leftQueue, rightQueue };
+}
+
 export function LinkingScreen({ session }: { session: BridgeSession }) {
   const message = session.linking;
+  const questionId = String(message?.QuestionID ?? "");
   const duration = Number(message?.QuestionDuration ?? 0);
-  const answers = (message?.LinkingAnswers as { DisplayText: string; AnswerID: string; Direction: number; MatchIndex: number }[] | undefined) ?? [];
-  const left = answers.filter((a) => a.Direction === 0);
-  const right = answers.filter((a) => a.Direction === 1);
+  const answers = useMemo(() => (message?.LinkingAnswers as LinkItem[] | undefined) ?? [], [message]);
+  // Direction 1 = left column (quotes, descriptions), 2 = right column (who / what).
+  const all = useMemo(() => answers.slice().sort((a, b) => a.MatchIndex - b.MatchIndex), [answers]);
+  const totalPairs = useMemo(() => {
+    const leftKeys = new Set(all.filter((a) => a.Direction === 1).map((a) => linkMatchKey(a.AnswerID)));
+    return all.filter((a) => a.Direction === 2 && leftKeys.has(linkMatchKey(a.AnswerID))).length;
+  }, [all]);
+  const [board, setBoard] = useState<LinkBoard>({ left: [], right: [], leftQueue: [], rightQueue: [] });
   const [fromId, setFromId] = useState<string | null>(null);
-  const [pairs, setPairs] = useState<{ FromID: string; ToID: string; Correct: boolean }[]>([]);
+  const [flash, setFlash] = useState<{ ok: boolean; text: string } | null>(null);
+  const [correctCount, setCorrectCount] = useState(0);
   const [sent, setSent] = useState(false);
-  const pairsRef = useRef(pairs);
-  pairsRef.current = pairs;
-  const sentRef = useRef(sent);
-  sentRef.current = sent;
+  const attempts = useRef<{ FromID: string; ToID: string; Correct: boolean }[]>([]);
+  const correctRef = useRef(0);
+  const sentRef = useRef(false);
+  const flashTimer = useRef<number | null>(null);
 
-  function submit(nextPairs: typeof pairs) {
+  useEffect(() => {
+    attempts.current = [];
+    correctRef.current = 0;
+    sentRef.current = false;
+    setSent(false);
+    setCorrectCount(0);
+    setFromId(null);
+    setFlash(null);
+    setBoard(
+      dealLinks({
+        left: new Array(LINK_SLOTS).fill(null),
+        right: new Array(LINK_SLOTS).fill(null),
+        leftQueue: all.filter((a) => a.Direction === 1),
+        rightQueue: all.filter((a) => a.Direction === 2),
+      }),
+    );
+    session.log(`linking ${questionId}: ${all.length} items, ${totalPairs} pairs`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [questionId, all]);
+
+  useEffect(() => () => {
+    if (flashTimer.current) window.clearTimeout(flashTimer.current);
+  }, []);
+
+  function submit() {
     if (sentRef.current) return;
-    setSent(true);
     sentRef.current = true;
-    const correct = nextPairs.filter((p) => p.Correct).length;
+    setSent(true);
+    session.log(`linking ${questionId}: sending ${correctRef.current}/${totalPairs} correct, ${attempts.current.length} attempts`);
     session.command({
       TypeString: TypeString.ClientLinkingAnswer,
-      ClientLinkingCorrectAnswerCount: correct,
-      ClientAnswers: nextPairs,
+      ClientLinkingCorrectAnswerCount: correctRef.current,
+      ClientAnswers: attempts.current,
     });
   }
 
-  const remaining = useCountdown(duration, !sent, () => submit(pairsRef.current));
+  const remaining = useCountdown(duration, !sent && Boolean(questionId), submit);
+
+  function link(rightIndex: number) {
+    const leftIndex = board.left.findIndex((item) => item?.AnswerID === fromId);
+    const from = board.left[leftIndex];
+    const to = board.right[rightIndex];
+    if (!from || !to || sentRef.current || flash) return;
+    const correct = linkMatchKey(from.AnswerID) === linkMatchKey(to.AnswerID);
+    attempts.current.push({ FromID: from.AnswerID, ToID: to.AnswerID, Correct: correct });
+    setFromId(null);
+    setFlash({ ok: correct, text: `${from.DisplayText} → ${to.DisplayText}` });
+    if (flashTimer.current) window.clearTimeout(flashTimer.current);
+    if (correct) {
+      correctRef.current += 1;
+      setCorrectCount(correctRef.current);
+      const cleared: LinkBoard = {
+        ...board,
+        left: board.left.map((item, index) => (index === leftIndex ? null : item)),
+        right: board.right.map((item, index) => (index === rightIndex ? null : item)),
+      };
+      setBoard(cleared);
+      flashTimer.current = window.setTimeout(() => {
+        setFlash(null);
+        if (correctRef.current >= totalPairs) {
+          submit();
+          return;
+        }
+        const next = dealLinks(cleared);
+        setBoard(next);
+        const leftKeys = new Set(next.left.filter(Boolean).map((item) => linkMatchKey(item!.AnswerID)));
+        if (!next.right.some((item) => item && leftKeys.has(linkMatchKey(item.AnswerID)))) submit();
+      }, 500);
+    } else {
+      flashTimer.current = window.setTimeout(() => setFlash(null), 500);
+    }
+  }
+
+  const cell = "min-h-20 w-full border px-2 py-2 text-sm font-medium leading-snug transition";
 
   return (
     <Shell>
-      <Title>Linking</Title>
-      <Sub>{String(message?.QuestionText ?? "Match the pairs")}</Sub>
+      <Title>Łączenie</Title>
+      <Sub>{String(message?.QuestionText ?? "Połącz w pary")}</Sub>
       <TimerBar remaining={remaining} total={duration || 1} />
-      <div className="mt-4 grid grid-cols-2 gap-3">
+      <p className="mt-3 text-sm text-slate-300">
+        {sent
+          ? "Odpowiedź wysłana. Patrz na telewizor."
+          : fromId
+            ? "Teraz stuknij pasującą odpowiedź po prawej."
+            : "Stuknij coś po lewej, potem pasującą rzecz po prawej."}
+        {!sent && totalPairs > 0 ? <span className="ml-2 text-teal-200">Zostało: {Math.max(0, totalPairs - correctCount)}</span> : null}
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-3">
         <div className="space-y-2">
-          {left.map((item) => (
-            <button
-              key={item.AnswerID}
-              type="button"
-              disabled={sent || pairs.some((p) => p.FromID === item.AnswerID)}
-              onClick={() => setFromId(item.AnswerID)}
-              className={`min-h-12 w-full border px-2 py-2 text-sm ${fromId === item.AnswerID ? "border-coral-400" : "border-slate-600"}`}
-            >
-              {item.DisplayText}
-            </button>
-          ))}
+          {board.left.map((item, index) =>
+            item ? (
+              <button
+                key={item.AnswerID}
+                type="button"
+                data-testid={`link-left-${item.AnswerID}`}
+                disabled={sent}
+                onClick={() => setFromId(fromId === item.AnswerID ? null : item.AnswerID)}
+                className={`${cell} ${
+                  fromId === item.AnswerID ? "border-coral-400 bg-coral-500/25 text-coral-50" : "border-slate-600 bg-slate-900 text-slate-50"
+                }`}
+              >
+                {item.DisplayText}
+              </button>
+            ) : (
+              <div key={`left-empty-${index}`} className={`${cell} border-transparent`} />
+            ),
+          )}
         </div>
         <div className="space-y-2">
-          {right.map((item) => (
-            <button
-              key={item.AnswerID}
-              type="button"
-              disabled={sent || !fromId || pairs.some((p) => p.ToID === item.AnswerID)}
-              onClick={() => {
-                if (!fromId) return;
-                const from = left.find((a) => a.AnswerID === fromId);
-                const correct = Boolean(from && from.MatchIndex === item.MatchIndex);
-                const next = [...pairs, { FromID: fromId, ToID: item.AnswerID, Correct: correct }];
-                setPairs(next);
-                setFromId(null);
-                if (next.length >= Math.min(left.length, right.length)) submit(next);
-              }}
-              className="min-h-12 w-full border border-slate-600 px-2 py-2 text-sm"
-            >
-              {item.DisplayText}
-            </button>
-          ))}
+          {board.right.map((item, index) =>
+            item ? (
+              <button
+                key={item.AnswerID}
+                type="button"
+                data-testid={`link-right-${item.AnswerID}`}
+                disabled={sent || !fromId}
+                onClick={() => link(index)}
+                className={`${cell} border-teal-700/70 bg-teal-950/50 text-teal-50 disabled:opacity-60`}
+              >
+                {item.DisplayText}
+              </button>
+            ) : (
+              <div key={`right-empty-${index}`} className={`${cell} border-transparent`} />
+            ),
+          )}
         </div>
       </div>
-      {!sent ? (
-        <Button className="mt-4" variant="secondary" onClick={() => submit(pairs)}>
-          Submit links ({pairs.length})
-        </Button>
-      ) : (
-        <p className="mt-3 text-sm text-teal-200">Links sent.</p>
-      )}
+      {flash ? (
+        <p className={`mt-3 border px-3 py-2 text-sm ${flash.ok ? "border-teal-400 bg-teal-900/50 text-teal-50" : "border-rose-400 bg-rose-950/60 text-rose-50"}`}>
+          {flash.ok ? "Dobrze! " : "Nie pasuje: "}
+          {flash.text}
+        </p>
+      ) : null}
     </Shell>
   );
 }

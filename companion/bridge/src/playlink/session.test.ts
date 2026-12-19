@@ -546,6 +546,16 @@ describe("playlink sessions", { concurrency: false }, () => {
         "linking timeout empty answer",
         1500,
       );
+      // A late answer from the phone for the same round is dropped, never sent twice.
+      ws.send(JSON.stringify({
+        type: "bridge.command",
+        message: { TypeString: "KnowledgeIsPower.ClientLinkingAnswer", ClientLinkingCorrectAnswerCount: 2, ClientAnswers: [] },
+      }));
+      await waitFor(() => frames.some((frame) => frame.code === "duplicate_answer"), "duplicate linking answer dropped");
+      assert.equal(
+        sim.client("127.0.0.1")?.messages.filter((message) => message.TypeString === "KnowledgeIsPower.ClientLinkingAnswer").length,
+        1,
+      );
 
       sim.sendMessage("127.0.0.1", { TypeString: "ResourceRequirementsMessage", Requirements: [{ GUID: "missing-guid", Rqrmnt: 0 }] });
       await waitFor(() => sim.client("127.0.0.1")?.messages.some((message) => message.ResourceGUID === "missing-guid") === true, "resource request");

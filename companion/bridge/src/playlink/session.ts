@@ -116,6 +116,9 @@ export class PlayLinkSession {
   private powerPlayChoiceSent = false;
   private triviaAnswerSent = false;
   private phaseAnswerSent = false;
+  /** True once the console has opened a trivia question / minigame round on this session. */
+  private triviaArmed = false;
+  private phaseArmed = false;
 
   constructor(options: SessionOptions) {
     this.uid = options.uid;
@@ -180,6 +183,13 @@ export class PlayLinkSession {
   sendCommand(message: Record<string, unknown>): void {
     if (this.connection === "probing" || this.connection === "closed") {
       this.onEvent({ type: "error", code: "not_connected", detail: "the console has not acknowledged this session" });
+      return;
+    }
+    const duplicate = this.duplicateAnswer(message);
+    if (duplicate) {
+      // The bridge's fallback (or an earlier tap) already answered this question: a second
+      // answer would arrive after the console has scored the first one.
+      this.onEvent({ type: "notice", code: "duplicate_answer", detail: duplicate });
       return;
     }
     const refused = this.checkCommand(message);
@@ -255,6 +265,17 @@ export class PlayLinkSession {
     return null;
   }
 
+  private duplicateAnswer(message: Record<string, unknown>): string | null {
+    const type = String(message.TypeString ?? "");
+    if (type === "KnowledgeIsPower.ClientTriviaAnswer" && this.triviaArmed && this.triviaAnswerSent) {
+      return `${type} dropped: this question was already answered`;
+    }
+    if (PHASE_ANSWER_TYPES.has(type) && this.phaseArmed && this.phaseAnswerSent) {
+      return `${type} dropped: this round was already answered`;
+    }
+    return null;
+  }
+
   private noteLocalCommand(message: Record<string, unknown>): void {
     if (message.TypeString === "KnowledgeIsPower.ClientRequestAvatarMessage" && message.Request === true) {
       if (typeof message.AvatarID === "string") {
@@ -273,14 +294,7 @@ export class PlayLinkSession {
       this.triviaAnswerSent = true;
       if (this.triviaTimer) clearTimeout(this.triviaTimer);
     }
-    if (
-      message.TypeString === "KnowledgeIsPower.ClientLinkingAnswer" ||
-      message.TypeString === "KnowledgeIsPower.ClientSortingAnswer" ||
-      message.TypeString === "KnowledgeIsPower.ClientToServerOrderingAnswer" ||
-      message.TypeString === "KnowledgeIsPower.ClientToServerEliminatingAnswer" ||
-      message.TypeString === "KnowledgeIsPower.PrototypeClientToServerMissingLetterAnswer" ||
-      message.TypeString === "KnowledgeIsPower.ClientToServerMatchingAnswer"
-    ) {
+    if (PHASE_ANSWER_TYPES.has(String(message.TypeString))) {
       this.phaseAnswerSent = true;
       if (this.phaseTimer) clearTimeout(this.phaseTimer);
       this.phaseTimer = null;
@@ -504,6 +518,7 @@ export class PlayLinkSession {
   private armTrivia(message: WireMessage): void {
     if (this.triviaTimer) clearTimeout(this.triviaTimer);
     this.triviaAnswerSent = false;
+    this.triviaArmed = true;
     const duration = typeof message.QuestionDuration === "number" ? message.QuestionDuration : 0;
     if (duration <= 0) return;
     this.triviaTimer = setTimeout(() => {
@@ -514,7 +529,7 @@ export class PlayLinkSession {
         ChosenAnswerDisplayIndex: -1,
         AnswerTime: duration,
       });
-    }, duration * 1000);
+    }, fallbackDelayMs(duration));
   }
 
   /**
@@ -524,13 +539,14 @@ export class PlayLinkSession {
   private armPhaseTimeout(message: WireMessage, emptyAnswer: Record<string, unknown>): void {
     if (this.phaseTimer) clearTimeout(this.phaseTimer);
     this.phaseAnswerSent = false;
+    this.phaseArmed = true;
     const duration = typeof message.QuestionDuration === "number" ? message.QuestionDuration : 0;
     if (duration <= 0) return;
     this.phaseTimer = setTimeout(() => {
       if (this.phaseAnswerSent || this.closed) return;
       this.phaseAnswerSent = true;
       this.transmit(emptyAnswer);
-    }, duration * 1000);
+    }, fallbackDelayMs(duration));
   }
 
   private onImage(transferId: number, jpeg: Buffer): void {
@@ -655,6 +671,24 @@ export class PlayLinkSession {
     this.onEvent({ type: "error", code, detail });
     void this.close();
   }
+}
+
+const PHASE_ANSWER_TYPES = new Set([
+  "KnowledgeIsPower.ClientLinkingAnswer",
+  "KnowledgeIsPower.ClientSortingAnswer",
+  "KnowledgeIsPower.ClientToServerOrderingAnswer",
+  "KnowledgeIsPower.ClientToServerEliminatingAnswer",
+  "KnowledgeIsPower.PrototypeClientToServerMissingLetterAnswer",
+  "KnowledgeIsPower.ClientToServerMatchingAnswer",
+]);
+
+/**
+ * The phone runs its own countdown from the moment it receives the question, a little
+ * after the bridge did. The bridge's empty fallback waits a moment longer so it only fires
+ * for a phone that is asleep, and never beats a real answer by a few milliseconds.
+ */
+function fallbackDelayMs(durationSec: number): number {
+  return durationSec * 1000 + Math.min(2500, durationSec * 100);
 }
 
 function numberOrNull(value: unknown): number | null {
