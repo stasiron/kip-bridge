@@ -113,6 +113,7 @@ export interface BridgeSnapshotFrame {
   decades: boolean;
   gameId: string | null;
   selectedAvatarId: string | null;
+  avatarConfirmed?: boolean;
   playerName: string | null;
   avatars: WireMessage[];
   images: { guid: string; bytes: number }[];
@@ -177,23 +178,45 @@ export const QUIZ_ACTION = {
 } as const;
 
 export const POWER_TYPE_LABELS: Record<number, string> = {
-  1: "Bet",
-  4: "Freeze",
-  5: "Bombles",
-  6: "Nibblers",
-  7: "Gloop",
-  8: "Points Party",
-  10: "Double Trouble",
-  11: "Double Trouble",
-  12: "Double Trouble",
-  20: "Lockdown",
-  22: "Zippers",
-  24: "Bug",
-  25: "Points Doubler",
-  26: "Fifty Fifty",
-  28: "Letter Scatter",
+  1: "Zakład",
+  4: "Zamrożenie",
+  5: "Bomby",
+  6: "Dziobaki",
+  7: "Glut",
+  8: "Disco premia",
+  10: "Kupa kłopotów (lód + glut)",
+  11: "Kupa kłopotów (lód + bomby)",
+  12: "Kupa kłopotów (dziobaki + glut)",
+  20: "Blokada",
+  22: "Zamki",
+  24: "Robal",
+  25: "Podwójne punkty",
+  26: "Pół na pół",
+  28: "Skaczące litery",
   29: "Disco Inferno",
 };
+
+/**
+ * What a power does, in one line for the power-pick screen. From Android GameMessages.kt
+ * PowerType and TriviaAnsweringFragment (which ones draw over the answers).
+ */
+export const POWER_TYPE_HINTS: Record<number, string> = {
+  1: "Obstawiasz, że ta osoba odpowie dobrze. Jeśli tak, dostajesz punkty.",
+  4: "Odpowiedzi tej osoby zamarzają: musi stukać, żeby rozbić lód.",
+  5: "Na odpowiedziach tej osoby latają bomby: dotknięcie bomby blokuje ją na chwilę.",
+  6: "Dziobaki zjadają litery w odpowiedziach tej osoby.",
+  7: "Glut zakrywa odpowiedzi tej osoby: musi go zetrzeć palcem.",
+  8: "Dodatkowe punkty w tej rundzie. Działa na wszystkich, nic nie zasłania.",
+  10: "Lód i glut naraz.",
+  11: "Lód i bomby naraz.",
+  12: "Dziobaki i glut naraz.",
+  25: "Twoje punkty liczą się podwójnie, jeśli odpowiesz dobrze.",
+  26: "Znikają dwie złe odpowiedzi.",
+  29: "Kolorowe migające światła nad odpowiedziami tej osoby.",
+};
+
+/** PowerType -1 marks an empty power slot: the console sends it where the player has no power. */
+export const EMPTY_POWER_TYPE = -1;
 
 export type ScreenKind =
   | "connect"
@@ -223,9 +246,15 @@ export function errorHint(code: string): string {
     no_lan_address: "Bridge has no usable LAN address.",
     endpoint_exhausted: "The bridge supports at most 6 players, and all 6 seats are taken.",
     slots_unavailable: "More phones need the bridge installed with KIP-Bridge-Setup.exe.",
-    slot_add_failed: "The bridge could not add a seat for another phone.",
+    slot_add_failed:
+      "Komputer nie dodał miejsca dla kolejnego telefonu. Jeśli laptop jest na baterii, podłącz ładowarkę (tryb oszczędzania energii to blokuje) i stuknij konsolę ponownie.",
     udp_bind_failed: "UDP 9060 is already taken on that address.",
-    connect_timeout: "Console did not complete the handshake.",
+    connect_timeout:
+      "Konsola nie odpowiedziała. Jeśli ten telefon przed chwilą grał, konsola mogła jeszcze nie zauważyć, że wyszedł: odczekaj minutę i stuknij konsolę ponownie.",
+    avatar_not_confirmed: "Wait until the console confirms your avatar, or pick another one.",
+    bad_command: "Ten wybór nie został wysłany, bo wywaliłby grę. Zgłoś to razem z plikiem bledy z folderu Logi.",
+    join_timeout: "Joining took too long. Check the [playlink] lines in the PC bridge window.",
+    socket_error: "Lost the connection to the PC bridge; reconnecting.",
     not_connected: "Wait until the console acknowledges the session.",
     ack_timeout: "Console did not acknowledge a command. Session stays up; command was not resent.",
     nack: "Console sent a NACK. Session stays up; command was not resent.",

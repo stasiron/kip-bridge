@@ -83,7 +83,11 @@ export class PlayLinkSession {
   readonly images = new Map<string, Buffer>();
   lastScreen: WireMessage | null = null;
   selectedAvatarId: string | null = null;
+  /** The console answered ServerAvatarRequestResponse Available=true for selectedAvatarId. */
+  avatarConfirmed = false;
   playerName: string | null = null;
+  /** How many categories the console offered last; ClientCategorySelectChoice must stay inside it. */
+  categoryChoiceCount: number | null = null;
 
   get decades(): boolean {
     return this.encoder.decades;
@@ -104,6 +108,12 @@ export class PlayLinkSession {
   private triviaTimer: NodeJS.Timeout | null = null;
   private phaseTimer: NodeJS.Timeout | null = null;
   private readonly ackTimers = new Map<number, NodeJS.Timeout>();
+  /**
+   * Fragments of each sent message until the console ACKs it. The console NACKs a message with a
+   * bitmap of the fragments it lost (bit n of the 32-byte tail = fragment n); seen live on
+   * 2026-12-19, when an 89 KB selfie lost fragments 29..90 and the game waited for it for minutes.
+   */
+  private readonly sentPackets = new Map<number, { packets: Buffer[]; resends: number }>();
   private lastServerMessageId: number | null = null;
   private closed = false;
   private readonly receivedResourceGuids = new Set<string>();
@@ -112,6 +122,9 @@ export class PlayLinkSession {
   private powerPlayChoiceSent = false;
   private triviaAnswerSent = false;
   private phaseAnswerSent = false;
+  /** True once the console has opened a trivia question / minigame round on this session. */
+  private triviaArmed = false;
+  private phaseArmed = false;
 
   constructor(options: SessionOptions) {
     this.uid = options.uid;
@@ -164,6 +177,7 @@ export class PlayLinkSession {
     if (this.phaseTimer) clearTimeout(this.phaseTimer);
     for (const timer of this.ackTimers.values()) clearTimeout(timer);
     this.ackTimers.clear();
+    this.sentPackets.clear();
     const receive = this.receive;
     const sendSocket = this.sendSocket;
     this.receive = null;
@@ -178,6 +192,18 @@ export class PlayLinkSession {
       this.onEvent({ type: "error", code: "not_connected", detail: "the console has not acknowledged this session" });
       return;
     }
+    const duplicate = this.duplicateAnswer(message);
+    if (duplicate) {
+      // The bridge's fallback (or an earlier tap) already answered this question: a second
+      // answer would arrive after the console has scored the first one.
+      this.onEvent({ type: "notice", code: "duplicate_answer", detail: duplicate });
+      return;
+    }
+    const refused = this.checkCommand(message);
+    if (refused) {
+      this.onEvent({ type: "error", code: "bad_command", detail: refused });
+      return;
+    }
     this.noteLocalCommand(message);
     this.transmit(message);
   }
@@ -187,6 +213,14 @@ export class PlayLinkSession {
       this.onEvent({ type: "error", code: "avatar_required", detail: "select an avatar before sending a portrait" });
       return;
     }
+    if (!this.avatarConfirmed) {
+      this.onEvent({
+        type: "error",
+        code: "avatar_not_confirmed",
+        detail: `the console has not confirmed avatar ${this.selectedAvatarId} for this player yet`,
+      });
+      return;
+    }
     if (jpeg.length < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) {
       this.onEvent({ type: "error", code: "not_jpeg", detail: "portrait payload does not start with a JPEG marker" });
       return;
@@ -194,9 +228,9 @@ export class PlayLinkSession {
     this.playerName = playerName;
     const first = this.encoder.encodeImageTransfer(jpeg, imageGuid, 2, 2);
     this.track(first.control.messageId, first.control.packets, "ClientImageResourceContentTransferMessage");
-    for (const packet of first.control.packets) this.write(packet);
+    this.writeAll(first.control.packets);
     this.track(first.image.messageId, first.image.packets, "jpeg");
-    for (const packet of first.image.packets) this.write(packet);
+    this.writeAll(first.image.packets);
     this.onEvent({
       type: "sent",
       messageId: first.control.messageId,
@@ -217,31 +251,57 @@ export class PlayLinkSession {
     this.transmit(profile);
     const second = this.encoder.encodeImageTransfer(jpeg, imageGuid, 3, 2);
     this.track(second.control.messageId, second.control.packets, "ClientImageResourceContentTransferMessage");
-    for (const packet of second.control.packets) this.write(packet);
+    this.writeAll(second.control.packets);
     this.track(second.image.messageId, second.image.packets, "jpeg");
-    for (const packet of second.image.packets) this.write(packet);
+    this.writeAll(second.image.packets);
+  }
+
+  /**
+   * Refuses values the console is known to crash on (CE-34878-0) instead of forwarding them.
+   * Returns the reason, or null when the message may go out.
+   */
+  private checkCommand(message: Record<string, unknown>): string | null {
+    if (message.TypeString === "KnowledgeIsPower.ClientCategorySelectChoice") {
+      const index = message.ChosenCategoryIndex;
+      const count = this.categoryChoiceCount;
+      if (typeof index !== "number" || !Number.isInteger(index)) return `ChosenCategoryIndex ${String(index)} is not a whole number`;
+      if (index !== -1 && count != null && (index < 0 || index >= count)) {
+        return `ChosenCategoryIndex ${index} is outside the ${count} categories offered (0..${count - 1}); not sent, it would crash the game`;
+      }
+    }
+    return null;
+  }
+
+  private duplicateAnswer(message: Record<string, unknown>): string | null {
+    const type = String(message.TypeString ?? "");
+    if (type === "KnowledgeIsPower.ClientTriviaAnswer" && this.triviaArmed && this.triviaAnswerSent) {
+      return `${type} dropped: this question was already answered`;
+    }
+    if (PHASE_ANSWER_TYPES.has(type) && this.phaseArmed && this.phaseAnswerSent) {
+      return `${type} dropped: this round was already answered`;
+    }
+    return null;
   }
 
   private noteLocalCommand(message: Record<string, unknown>): void {
     if (message.TypeString === "KnowledgeIsPower.ClientRequestAvatarMessage" && message.Request === true) {
-      if (typeof message.AvatarID === "string") this.selectedAvatarId = message.AvatarID;
+      if (typeof message.AvatarID === "string") {
+        this.selectedAvatarId = message.AvatarID;
+        this.avatarConfirmed = false;
+      }
     }
     if (message.TypeString === "KnowledgeIsPower.ClientRequestAvatarMessage" && message.Request === false) {
-      if (message.AvatarID === this.selectedAvatarId) this.selectedAvatarId = null;
+      if (message.AvatarID === this.selectedAvatarId) {
+        this.selectedAvatarId = null;
+        this.avatarConfirmed = false;
+      }
     }
     if (message.TypeString === "KnowledgeIsPower.ClientPowerPlayChoice") this.powerPlayChoiceSent = true;
     if (message.TypeString === "KnowledgeIsPower.ClientTriviaAnswer") {
       this.triviaAnswerSent = true;
       if (this.triviaTimer) clearTimeout(this.triviaTimer);
     }
-    if (
-      message.TypeString === "KnowledgeIsPower.ClientLinkingAnswer" ||
-      message.TypeString === "KnowledgeIsPower.ClientSortingAnswer" ||
-      message.TypeString === "KnowledgeIsPower.ClientToServerOrderingAnswer" ||
-      message.TypeString === "KnowledgeIsPower.ClientToServerEliminatingAnswer" ||
-      message.TypeString === "KnowledgeIsPower.PrototypeClientToServerMissingLetterAnswer" ||
-      message.TypeString === "KnowledgeIsPower.ClientToServerMatchingAnswer"
-    ) {
+    if (PHASE_ANSWER_TYPES.has(String(message.TypeString))) {
       this.phaseAnswerSent = true;
       if (this.phaseTimer) clearTimeout(this.phaseTimer);
       this.phaseTimer = null;
@@ -281,7 +341,16 @@ export class PlayLinkSession {
         this.clearAck(decoded.messageId);
         this.onEvent({ type: "ack", messageId: decoded.messageId });
         return;
-      case "nack":
+      case "nack": {
+        const resent = this.resendMissing(decoded.messageId, decoded.payload);
+        if (resent > 0) {
+          this.onEvent({
+            type: "notice",
+            code: "nack_resent",
+            detail: `console lost ${resent} fragment(s) of message ${decoded.messageId}; sent them again`,
+          });
+          return;
+        }
         this.clearAck(decoded.messageId);
         this.onEvent({
           type: "error",
@@ -289,6 +358,7 @@ export class PlayLinkSession {
           detail: `console nacked message ${decoded.messageId} payload ${decoded.payload.toString("hex")}`,
         });
         return;
+      }
       case "data":
         this.noteServerData(decoded.messageId);
         for (const message of decoded.messages) this.onServerMessage(message);
@@ -334,6 +404,9 @@ export class PlayLinkSession {
     if (!MESSAGE_FIELDS[message.TypeString]) {
       this.onEvent({ type: "notice", code: "unknown_type", detail: message.TypeString });
     }
+    if (message.TypeString === "KnowledgeIsPower.ServerCategorySelectChoices" && Array.isArray(message.CategoryChoices)) {
+      this.categoryChoiceCount = message.CategoryChoices.length;
+    }
     switch (message.TypeString) {
       case "InterfaceVersionMessage":
         if (typeof message.InterfaceVersion === "string" && message.InterfaceVersion.startsWith("KIP2_")) {
@@ -377,6 +450,17 @@ export class PlayLinkSession {
         return;
       case "KnowledgeIsPower.ServerAvatarStatusMessage":
         this.avatars.push(message);
+        return;
+      case "KnowledgeIsPower.ServerAvatarRequestResponseMessage":
+        // Android only uses an avatar the console confirmed. Two phones on one avatar card
+        // must never both send a profile with it.
+        if (message.AvatarID === this.selectedAvatarId) {
+          if (message.Available === true) this.avatarConfirmed = true;
+          else {
+            this.selectedAvatarId = null;
+            this.avatarConfirmed = false;
+          }
+        }
         return;
       case "KnowledgeIsPower.ServerBeginPowerPlayPhase":
         this.powerPlayChoiceSent = false;
@@ -437,7 +521,10 @@ export class PlayLinkSession {
         return;
       case "RejoiningClientOwnProfileMessage":
         if (typeof message.Name === "string") this.playerName = message.Name;
-        if (typeof message.AvatarID === "string") this.selectedAvatarId = message.AvatarID;
+        if (typeof message.AvatarID === "string") {
+          this.selectedAvatarId = message.AvatarID;
+          this.avatarConfirmed = true;
+        }
         this.publishState();
         return;
       default:
@@ -448,6 +535,7 @@ export class PlayLinkSession {
   private armTrivia(message: WireMessage): void {
     if (this.triviaTimer) clearTimeout(this.triviaTimer);
     this.triviaAnswerSent = false;
+    this.triviaArmed = true;
     const duration = typeof message.QuestionDuration === "number" ? message.QuestionDuration : 0;
     if (duration <= 0) return;
     this.triviaTimer = setTimeout(() => {
@@ -458,7 +546,7 @@ export class PlayLinkSession {
         ChosenAnswerDisplayIndex: -1,
         AnswerTime: duration,
       });
-    }, duration * 1000);
+    }, fallbackDelayMs(duration));
   }
 
   /**
@@ -468,13 +556,14 @@ export class PlayLinkSession {
   private armPhaseTimeout(message: WireMessage, emptyAnswer: Record<string, unknown>): void {
     if (this.phaseTimer) clearTimeout(this.phaseTimer);
     this.phaseAnswerSent = false;
+    this.phaseArmed = true;
     const duration = typeof message.QuestionDuration === "number" ? message.QuestionDuration : 0;
     if (duration <= 0) return;
     this.phaseTimer = setTimeout(() => {
       if (this.phaseAnswerSent || this.closed) return;
       this.phaseAnswerSent = true;
       this.transmit(emptyAnswer);
-    }, duration * 1000);
+    }, fallbackDelayMs(duration));
   }
 
   private onImage(transferId: number, jpeg: Buffer): void {
@@ -531,7 +620,7 @@ export class PlayLinkSession {
     try {
       const encoded = this.encoder.encodeMessage(message);
       this.track(encoded.messageId, encoded.packets, String(message.TypeString));
-      for (const packet of encoded.packets) this.write(packet);
+      this.writeAll(encoded.packets);
       this.onEvent({ type: "sent", messageId: encoded.messageId, message: message as WireMessage });
     } catch (error) {
       const detail = error instanceof SchemaError || error instanceof Error ? error.message : String(error);
@@ -539,9 +628,16 @@ export class PlayLinkSession {
     }
   }
 
-  private track(messageId: number, _packets: Buffer[], typeString: string): void {
+  private track(messageId: number, packets: Buffer[], typeString: string): void {
     const existing = this.ackTimers.get(messageId);
     if (existing) clearTimeout(existing);
+    this.sentPackets.set(messageId, { packets, resends: 0 });
+    // Never ACKed messages are kept for late NACKs; only the newest few are worth keeping.
+    while (this.sentPackets.size > MAX_KEPT_MESSAGES) {
+      const oldest = this.sentPackets.keys().next().value;
+      if (oldest === undefined) break;
+      this.sentPackets.delete(oldest);
+    }
     const timer = setTimeout(() => {
       this.ackTimers.delete(messageId);
       if (this.closed) return;
@@ -554,7 +650,43 @@ export class PlayLinkSession {
     this.ackTimers.set(messageId, timer);
   }
 
+  /**
+   * Sends again the fragments a NACK lists. Returns how many went out; 0 when the message is not
+   * known any more, the bitmap names no fragment of it, or it was already resent too often.
+   */
+  private resendMissing(messageId: number, bitmap: Buffer): number {
+    const sent = this.sentPackets.get(messageId);
+    if (!sent || sent.resends >= MAX_RESENDS) return 0;
+    const missing: Buffer[] = [];
+    for (let index = 0; index < sent.packets.length && index < bitmap.length * 8; index++) {
+      if (bitmap[index >> 3] & (1 << (index & 7))) missing.push(sent.packets[index]);
+    }
+    if (missing.length === 0) return 0;
+    sent.resends += 1;
+    // A missing ACK after this is still worth reporting: restart the ACK timer.
+    const timer = this.ackTimers.get(messageId);
+    if (timer) timer.refresh();
+    this.writeAll(missing);
+    return missing.length;
+  }
+
+  /**
+   * Writes a message's packets. A long burst overflows the console's receive buffer (an 89 KB
+   * selfie lost everything after fragment 29), so big messages go out in small groups.
+   */
+  private writeAll(packets: Buffer[]): void {
+    packets.forEach((packet, index) => {
+      if (packets.length > BURST_FRAGMENTS && index > 0 && index % BURST_FRAGMENTS === 0) this.pause(BURST_PAUSE_MS);
+      this.write(packet);
+    });
+  }
+
+  private pause(ms: number): void {
+    this.chain = this.chain.then(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  }
+
   private clearAck(messageId: number): void {
+    this.sentPackets.delete(messageId);
     const timer = this.ackTimers.get(messageId);
     if (!timer) return;
     clearTimeout(timer);
@@ -599,6 +731,32 @@ export class PlayLinkSession {
     this.onEvent({ type: "error", code, detail });
     void this.close();
   }
+}
+
+/** NACK rounds answered per message before the bridge gives up and reports it. */
+const MAX_RESENDS = 8;
+/** Unacknowledged messages whose fragments are kept for a NACK. */
+const MAX_KEPT_MESSAGES = 32;
+/** Fragments per burst, and the pause between bursts, for long messages (selfies). */
+const BURST_FRAGMENTS = 8;
+const BURST_PAUSE_MS = 4;
+
+const PHASE_ANSWER_TYPES = new Set([
+  "KnowledgeIsPower.ClientLinkingAnswer",
+  "KnowledgeIsPower.ClientSortingAnswer",
+  "KnowledgeIsPower.ClientToServerOrderingAnswer",
+  "KnowledgeIsPower.ClientToServerEliminatingAnswer",
+  "KnowledgeIsPower.PrototypeClientToServerMissingLetterAnswer",
+  "KnowledgeIsPower.ClientToServerMatchingAnswer",
+]);
+
+/**
+ * The phone runs its own countdown from the moment it receives the question, a little
+ * after the bridge did. The bridge's empty fallback waits a moment longer so it only fires
+ * for a phone that is asleep, and never beats a real answer by a few milliseconds.
+ */
+function fallbackDelayMs(durationSec: number): number {
+  return durationSec * 1000 + Math.min(2500, durationSec * 100);
 }
 
 function numberOrNull(value: unknown): number | null {

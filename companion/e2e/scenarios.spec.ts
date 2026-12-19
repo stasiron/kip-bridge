@@ -67,7 +67,7 @@ test.describe("mission scenarios A–L (simulator)", () => {
       CategorySelectOverrideSuccess: true,
       CategorySelectOverridePlayerName: "Ada",
     });
-    await expect(page.getByText("Hold")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Patrz na telewizor" })).toBeVisible();
 
     await sendConsole({
       TypeString: "KnowledgeIsPower.ServerBeginTriviaAnsweringPhase",

@@ -37,8 +37,7 @@ test.describe("controller smoke against bridge + simulator", () => {
       OtherPlayerIndex: -1,
       ShowPortraitPhotoControls: false,
     });
-    await expect(page.getByRole("heading", { name: "Hold" })).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByText("Look at the TV", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Patrz na telewizor" })).toBeVisible({ timeout: 15_000 });
 
     await sendConsole({ TypeString: "ClientQuizCommandMessage", action: 4, time: 0 });
     await expect(page.getByTestId("continue-button")).toBeVisible();
@@ -98,7 +97,9 @@ test.describe("controller smoke against bridge + simulator", () => {
       time: 0,
       FactNumber: 3,
     });
-    await expect(page.getByText("End of game")).toBeVisible();
+    await expect(page.getByText("Wygrana!")).toBeVisible();
+    await page.getByTestId("fact-scroll").click();
+    await expect(page.getByTestId("fact-text")).toBeVisible();
     await disconnectIfPossible(page);
   });
 

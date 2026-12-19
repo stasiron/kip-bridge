@@ -352,7 +352,9 @@ function Save-KipState {
     $tmp = $script:StateFile + '.tmp'
     [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding $false))
     if (Test-Path -LiteralPath $script:StateFile) {
-        [System.IO.File]::Replace($tmp, $script:StateFile, $null)
+        # PowerShell turns $null into "" for a .NET string argument, and File.Replace rejects ""
+        # as the backup path ("path format is not supported"). [NullString]::Value passes a real null.
+        [System.IO.File]::Replace($tmp, $script:StateFile, [NullString]::Value)
     } else {
         [System.IO.File]::Move($tmp, $script:StateFile)
     }

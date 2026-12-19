@@ -2,6 +2,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { HTTP_HOST, HTTP_PORT } from "./config.ts";
+import { installFileLog } from "./logger.ts";
 import { createBridge } from "./server.ts";
 import { runBridge } from "./startup.ts";
 
@@ -25,6 +26,8 @@ const invokedDirectly =
   typeof process.argv[1] === "string" && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 
 if (invokedDirectly || process.env.KIP_BRIDGE_LAUNCH === "1") {
+  const logDir = installFileLog();
+  if (logDir) console.log(`Log folder: ${logDir}`);
   const installDir = path.dirname(path.resolve(import.meta.filename));
   void runBridge(
     createBridge({

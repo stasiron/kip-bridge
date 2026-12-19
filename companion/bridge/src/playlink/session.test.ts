@@ -99,6 +99,7 @@ function bridgeOptions(endpoints: string[], extra: Record<string, unknown> = {})
     ackTimeoutMs: 300,
     detachGraceMs: 250,
     disableUpdateCheck: true,
+    settingsFile: null,
     ...extra,
   };
 }
@@ -428,6 +429,26 @@ describe("playlink sessions", { concurrency: false }, () => {
         "category choice on second session",
       );
       assert.equal(sim.client("127.0.0.1")?.messages.some((message) => message.ChosenCategoryIndex === 2) ?? false, false);
+
+      // Once the console offered three categories, a door number such as 8 is refused, not forwarded.
+      sim.sendMessage("127.0.0.2", {
+        TypeString: "KnowledgeIsPower.ServerCategorySelectChoices",
+        CategoryChoices: [
+          { DisplayText: "A", DoorIndex: 1, ChoiceType: 8 },
+          { DisplayText: "B", DoorIndex: 0, ChoiceType: 8 },
+          { DisplayText: "C", DoorIndex: 8, ChoiceType: 8 },
+        ],
+      });
+      await waitFor(
+        () => second.frames.some((frame) => (frame.message as { TypeString?: string } | undefined)?.TypeString === "KnowledgeIsPower.ServerCategorySelectChoices"),
+        "categories offered",
+      );
+      second.ws.send(JSON.stringify({
+        type: "bridge.command",
+        message: { TypeString: "KnowledgeIsPower.ClientCategorySelectChoice", ChosenCategoryIndex: 8 },
+      }));
+      await waitFor(() => second.frames.some((frame) => frame.code === "bad_command"), "out-of-range category refused");
+      assert.equal(sim.client("127.0.0.2")?.messages.some((message) => message.ChosenCategoryIndex === 8) ?? false, false);
     } finally {
       await bridge.close();
       await sim.close();
@@ -526,6 +547,16 @@ describe("playlink sessions", { concurrency: false }, () => {
         "linking timeout empty answer",
         1500,
       );
+      // A late answer from the phone for the same round is dropped, never sent twice.
+      ws.send(JSON.stringify({
+        type: "bridge.command",
+        message: { TypeString: "KnowledgeIsPower.ClientLinkingAnswer", ClientLinkingCorrectAnswerCount: 2, ClientAnswers: [] },
+      }));
+      await waitFor(() => frames.some((frame) => frame.code === "duplicate_answer"), "duplicate linking answer dropped");
+      assert.equal(
+        sim.client("127.0.0.1")?.messages.filter((message) => message.TypeString === "KnowledgeIsPower.ClientLinkingAnswer").length,
+        1,
+      );
 
       sim.sendMessage("127.0.0.1", { TypeString: "ResourceRequirementsMessage", Requirements: [{ GUID: "missing-guid", Rqrmnt: 0 }] });
       await waitFor(() => sim.client("127.0.0.1")?.messages.some((message) => message.ResourceGUID === "missing-guid") === true, "resource request");
@@ -554,6 +585,23 @@ describe("playlink sessions", { concurrency: false }, () => {
           Request: true,
         },
       }));
+      // Until the console confirms the avatar, a portrait (and its profile) is refused.
+      ws.send(JSON.stringify({
+        type: "bridge.portrait",
+        playerName: "Ada",
+        imageBase64: jpeg.toString("base64"),
+      }));
+      await waitFor(() => frames.some((frame) => frame.code === "avatar_not_confirmed"), "unconfirmed avatar refused");
+      sim.sendMessage("127.0.0.1", {
+        TypeString: "KnowledgeIsPower.ServerAvatarRequestResponseMessage",
+        RequestID: "11111111-1111-1111-1111-111111111111",
+        AvatarID: "COWGIRL",
+        Available: true,
+      });
+      await waitFor(
+        () => frames.some((frame) => frame.type === "bridge.event" && (frame.message as { TypeString?: string })?.TypeString === "KnowledgeIsPower.ServerAvatarRequestResponseMessage"),
+        "avatar confirmed",
+      );
       ws.send(JSON.stringify({
         type: "bridge.portrait",
         playerName: "Ada",
@@ -600,7 +648,7 @@ describe("playlink sessions", { concurrency: false }, () => {
     }
   });
 
-  test("a nack is surfaced and does not close the session", async () => {
+  test("a nack is answered by sending the lost fragment again, and does not close the session", async () => {
     const sim = await ConsoleSimulator.listen();
     const bridge = createBridge(bridgeOptions(["127.0.0.1"]));
     const port = await listen(bridge.server);
@@ -615,8 +663,13 @@ describe("playlink sessions", { concurrency: false }, () => {
         type: "bridge.command",
         message: { TypeString: "KnowledgeIsPower.ClientCategorySelectChoice", ChosenCategoryIndex: 0 },
       }));
-      await waitFor(() => frames.some((frame) => frame.code === "nack"), "nack");
-      assert.match(String(frames.find((frame) => frame.code === "nack")?.detail), /01/);
+      // The 0x01 tail marks fragment 0 as lost: the bridge sends it again and the console gets it.
+      await waitFor(() => frames.some((frame) => frame.code === "nack_resent"), "nack resent");
+      await waitFor(
+        () => sim.client("127.0.0.1")?.messages.some((message) => message.TypeString === "KnowledgeIsPower.ClientCategorySelectChoice") === true,
+        "command delivered after the resend",
+      );
+      assert.equal(frames.some((frame) => frame.code === "nack"), false);
       assert.equal(frames.some((frame) => frame.connection === "closed"), false);
     } finally {
       await bridge.close();
