@@ -99,6 +99,7 @@ function bridgeOptions(endpoints: string[], extra: Record<string, unknown> = {})
     ackTimeoutMs: 300,
     detachGraceMs: 250,
     disableUpdateCheck: true,
+    settingsFile: null,
     ...extra,
   };
 }
@@ -647,7 +648,7 @@ describe("playlink sessions", { concurrency: false }, () => {
     }
   });
 
-  test("a nack is surfaced and does not close the session", async () => {
+  test("a nack is answered by sending the lost fragment again, and does not close the session", async () => {
     const sim = await ConsoleSimulator.listen();
     const bridge = createBridge(bridgeOptions(["127.0.0.1"]));
     const port = await listen(bridge.server);
@@ -662,8 +663,13 @@ describe("playlink sessions", { concurrency: false }, () => {
         type: "bridge.command",
         message: { TypeString: "KnowledgeIsPower.ClientCategorySelectChoice", ChosenCategoryIndex: 0 },
       }));
-      await waitFor(() => frames.some((frame) => frame.code === "nack"), "nack");
-      assert.match(String(frames.find((frame) => frame.code === "nack")?.detail), /01/);
+      // The 0x01 tail marks fragment 0 as lost: the bridge sends it again and the console gets it.
+      await waitFor(() => frames.some((frame) => frame.code === "nack_resent"), "nack resent");
+      await waitFor(
+        () => sim.client("127.0.0.1")?.messages.some((message) => message.TypeString === "KnowledgeIsPower.ClientCategorySelectChoice") === true,
+        "command delivered after the resend",
+      );
+      assert.equal(frames.some((frame) => frame.code === "nack"), false);
       assert.equal(frames.some((frame) => frame.connection === "closed"), false);
     } finally {
       await bridge.close();

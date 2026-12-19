@@ -39,7 +39,8 @@ export type GamePhase =
   | "eliminating"
   | "missingLetter"
   | "matching"
-  | "endFact";
+  | "endFact"
+  | "gameOver";
 
 export interface BridgeSession {
   ready: boolean;
@@ -130,6 +131,7 @@ function phaseFromScreen(screen: WireMessage | null, fallback: GamePhase): GameP
       if (action === QUIZ_ACTION.CONTINUE) return "continue";
       if (action === QUIZ_ACTION.READY) return "lobby";
       if (action === QUIZ_ACTION.RESET_TO_NAME) return "setup";
+      if (action === QUIZ_ACTION.EXIT) return "gameOver";
       return "holding";
     }
     case TypeString.ServerCategorySelectChoices:
@@ -306,18 +308,31 @@ export function useBridge(): BridgeSession {
         break;
       case TypeString.ClientQuizCommand: {
         const action = Number(message.action);
-        if (action === QUIZ_ACTION.CONTINUE) setPhase("continue");
-        else if (action === QUIZ_ACTION.READY) {
+        if (action === QUIZ_ACTION.CONTINUE) {
+          // Android EndOfGameFactFragment ignores "continue": the winner keeps reading the fact.
+          // Here the fact stays on the continue screen too (ContinueScreen shows it).
+          setPhase("continue");
+        } else if (action === QUIZ_ACTION.READY) {
           // Android shows its start button only after this command. A player still on the
           // name/avatar screen stays there; the button is ready once they join.
           setReadyEnabled(true);
+          setEndFact(null);
           setPhase((prev) => (prev === "setup" ? "setup" : "lobby"));
         } else if (action === QUIZ_ACTION.RESET_TO_NAME) {
           setReadyEnabled(false);
           setProfileSubmitted(false);
+          setEndFact(null);
           setPhase("setup");
-        } else if (action === QUIZ_ACTION.EXIT || action === QUIZ_ACTION.PAUSED || action === QUIZ_ACTION.UNPAUSED) {
-          setNotice(`Quiz action ${action} has no Android UI branch. Waiting.`);
+        } else if (action === QUIZ_ACTION.EXIT) {
+          // The console ended the game and went back to its menu. The phone keeps its seat:
+          // the next game on the console continues with action 31 (name and avatar again).
+          setNotice(null);
+          setPhase("gameOver");
+        } else if (action === QUIZ_ACTION.PAUSED) {
+          setNotice("Gra zatrzymana (pauza na konsoli).");
+          setPhase("holding");
+        } else if (action === QUIZ_ACTION.UNPAUSED) {
+          setNotice(null);
           setPhase("holding");
         }
         break;
@@ -547,7 +562,21 @@ export function useBridge(): BridgeSession {
           if (frame.code === "adding_slot") setNotice(ADDING_SLOT_NOTICE);
           break;
         case "bridge.notice":
+          // The bridge repairs lost fragments by itself; nothing for the player to do.
+          if (frame.code === "nack_resent") break;
           setNotice(String(frame.detail ?? frame.code ?? "notice"));
+          break;
+        case "bridge.kicked":
+          // Sent out from the PC page ("Wyrzuć" or "Nowa gra"). Back to the waiting room, and no
+          // automatic rejoin: the player taps "Wejdź do gry" when they want to play again.
+          forgetActiveSession();
+          abandonJoin();
+          setEndFact(null);
+          setNotice(
+            frame.reason === "room_reset"
+              ? "Nowa gra: komputer wyczyścił pokój. Wybierz konsolę i wejdź jeszcze raz."
+              : "Komputer wyrzucił ten telefon z pokoju. Możesz wejść jeszcze raz.",
+          );
           break;
         case "bridge.rejected":
           pushError("not_joined", String(frame.reason ?? "not_joined"));

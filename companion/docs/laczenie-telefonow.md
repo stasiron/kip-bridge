@@ -31,7 +31,11 @@ Ten plik opisuje, jak most wpuszcza więcej niż jeden telefon do gry. Opisuje t
 | 18.12 | Telefon po zrobieniu selfie po 30 s wylatuje z gry | Licznik czasu wejścia działał dalej po powrocie z aparatu i zamykał trwającą sesję | `joinedRef` w `use-bridge.ts`: licznik nie zamyka sesji, która już gra |
 | 19.12, 16:53 | Znowu `no new host address appeared…` zaraz po nowej instalacji | **Laptop był na baterii (16%) z włączonym oszczędzaniem energii Windows.** Zadanie AddSlot stało w stanie „W kolejce” i nie startowało. Po podłączeniu ładowarki ruszyło od razu i dodało 5 adresów. Zmiany w grze (łączenie w pary, moce) nie miały z tym nic wspólnego | Most sprawdza tryb oszczędzania energii. Telefon dostaje komunikat „podłącz ładowarkę”, a strona z kodem QR pokazuje żółte ostrzeżenie (`bridge/src/energy-saver.ts`) |
 
-Uwaga do ostatniego wiersza: zadanie ma ustawione `DisallowStartIfOnBatteries = false`. Mimo to tryb oszczędzania energii w Windows 11 i tak je wstrzymywał. Ustawienie zadania tego nie omija. Jedyne pewne obejście to ładowarka albo wyłączenie oszczędzania energii.
+| 19.12, 17:51 | Gracz wszedł z selfie, gra „mega długo się ładowała” dla wszystkich i ruszyła dopiero, gdy ten gracz wyszedł (17:54) | Zdjęcie (89 KB = 91 kawałków po 1002 bajty) poszło do konsoli jednym ciągiem. Konsola zgubiła kawałki od 29 w górę i co sekundę prosiła o nie (NACK z mapą brakujących kawałków). Most tylko zapisywał to jako błąd i nic nie wysyłał ponownie, więc konsola czekała na zdjęcie w nieskończoność | `bridge/src/playlink/session.ts`: most pamięta wysłane kawałki do potwierdzenia, na NACK wysyła ponownie dokładnie te brakujące (do 8 razy) i wysyła długie wiadomości w małych porcjach z krótką przerwą. Test: `room.test.ts` „fragments the console NACKs are sent again” |
+
+Uwaga do ostatniego wiersza: bit `n` w 32 bajtach po numerze wiadomości oznacza brakujący kawałek `n` (w logu z 17:51 `000000e0ff…07` = kawałki 29–90). Przy zwykłym ACK te bajty są zerami.
+
+Uwaga do wiersza o baterii: zadanie ma ustawione `DisallowStartIfOnBatteries = false`. Mimo to tryb oszczędzania energii w Windows 11 i tak je wstrzymywał. Ustawienie zadania tego nie omija. Jedyne pewne obejście to ładowarka albo wyłączenie oszczędzania energii.
 
 ## Czego nie zmieniać
 
@@ -42,6 +46,8 @@ Uwaga do ostatniego wiersza: zadanie ma ustawione `DisallowStartIfOnBatteries = 
 - `JOIN_REFUSED_CODES` musi zawierać `slot_add_failed`, `slots_unavailable`, `endpoint_exhausted`, `join_timeout` i `connect_timeout`.
 - Licznik czasu wejścia nigdy nie zamyka sesji, która już gra (`if (joinedRef.current) return;`).
 - Po zeskanowaniu kodu QR telefon czeka w poczekalni na wybór konsoli i „Wejdź do gry”. Sam wchodzi tylko z powrotem na swoje miejsce w trwającej grze (`kip.activeSession` w pamięci przeglądarki, ważne 4 godziny).
+- NACK nie jest „błędem do zapisania”: most musi odesłać brakujące kawałki (`resendMissing` w `session.ts`), inaczej jedno zdjęcie zatrzymuje całą grę.
+- „Wyrzuć” i „Nowa gra” na stronie komputera (`/host`) działają tylko z tego komputera i wymagają nagłówka `X-KIP-Host: 1`. Telefon po wyrzuceniu wraca do poczekalni i sam nie wchodzi z powrotem.
 - **Nie instaluj nowej wersji ani nie restartuj mostu w trakcie gry.** Instalacja wyłącza most i rozłącza wszystkie telefony. Najpierw sprawdź `http://127.0.0.1:8787/api/status`: `sessions.active` musi wynosić 0.
 
 ## Co sprawdzić, gdy znowu wchodzi tylko jeden telefon

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { factFor } from "../lib/factoids";
 import { fileToJpegBase64, stubPortraitBase64 } from "../lib/portrait";
 import { POWER_TYPE_HINTS, POWER_TYPE_LABELS, TypeString, type WireMessage } from "../lib/types";
 import {
@@ -477,14 +478,16 @@ export function LobbyScreen({ session }: { session: BridgeSession }) {
 export function HoldingScreen({ session }: { session: BridgeSession }) {
   return (
     <Shell accent={tintCss(session.colour)}>
-      <Title>Hold</Title>
-      <Sub>{session.holdingText || "Look at the TV"}</Sub>
-      {session.holdingType === 8 ? (
-        <p className="mt-3 text-sm text-amber-200">Holding type 8 seen on reconnect — unnamed in upstream source.</p>
-      ) : null}
+      <Title>{session.holdingType === 9 ? "Przygotuj się!" : "Patrz na telewizor"}</Title>
+      {session.holdingText && session.holdingText !== "Look at the TV" ? <Sub>{session.holdingText}</Sub> : null}
       <Panel>
-        <p className="text-sm text-slate-400">Console is authoritative. This phone waits until the next phase arrives.</p>
+        <p className="text-sm text-slate-400">
+          {session.holdingType === 8
+            ? "Wracasz do gry. Telefon czeka, aż konsola da następny ruch."
+            : "Teraz dzieje się coś na telewizorze. Telefon sam pokaże, co robić dalej."}
+        </p>
       </Panel>
+      {session.notice ? <p className="mt-3 text-sm text-amber-200">{session.notice}</p> : null}
     </Shell>
   );
 }
@@ -492,14 +495,15 @@ export function HoldingScreen({ session }: { session: BridgeSession }) {
 export function ContinueScreen({ session }: { session: BridgeSession }) {
   return (
     <Shell accent={tintCss(session.colour)}>
-      <Title>Continue</Title>
-      <Sub>When everyone is ready, continue the round.</Sub>
+      <Title>Dalej</Title>
+      <Sub>Gdy wszyscy są gotowi, stuknij „Dalej”.</Sub>
+      {session.endFact ? <FactCard factNumber={session.endFact.FactNumber} startOpen /> : null}
       <Panel>
         <Button
           data-testid="continue-button"
           onClick={() => session.command({ TypeString: TypeString.Continue, Response: 3 })}
         >
-          Continue
+          Dalej
         </Button>
       </Panel>
     </Shell>
@@ -1320,17 +1324,59 @@ export function MatchingScreen({ session }: { session: BridgeSession }) {
   );
 }
 
+/**
+ * The winner's reward (Android EndOfGameFactFragment): a rolled-up scroll; a tap opens it and
+ * shows the fact the console picked.
+ */
+export function FactCard({ factNumber, startOpen = false }: { factNumber: unknown; startOpen?: boolean }) {
+  const [open, setOpen] = useState(startOpen);
+  return (
+    <button
+      type="button"
+      data-testid="fact-scroll"
+      onClick={() => setOpen(true)}
+      className="mt-4 w-full rounded-2xl border-2 border-amber-300 bg-amber-100 p-5 text-left text-slate-900 shadow-lg"
+    >
+      {open ? (
+        <>
+          <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">Ciekawostka dla zwycięzcy</p>
+          <p data-testid="fact-text" className="mt-2 text-lg font-semibold leading-snug">
+            {factFor(factNumber)}
+          </p>
+        </>
+      ) : (
+        <p className="text-center text-lg font-semibold">📜 Stuknij, żeby rozwinąć zwój z ciekawostką</p>
+      )}
+    </button>
+  );
+}
+
 export function EndFactScreen({ session }: { session: BridgeSession }) {
   return (
-    <Shell>
-      <Title>End of game</Title>
-      <Sub>Fact phase from the console. FactCount is sent by the bridge (63).</Sub>
+    <Shell accent={tintCss(session.colour)}>
+      <Title>Wygrana! 🏆</Title>
+      <Sub>Konsola przyznała ci nagrodę: ciekawostkę, której nikt inny nie zobaczy.</Sub>
+      <FactCard factNumber={session.endFact?.FactNumber} />
+    </Shell>
+  );
+}
+
+export function GameOverScreen({ session }: { session: BridgeSession }) {
+  return (
+    <Shell accent={tintCss(session.colour)}>
+      <Title>Koniec gry</Title>
+      <Sub>Wyniki są na telewizorze.</Sub>
+      {session.endFact ? <FactCard factNumber={session.endFact.FactNumber} startOpen /> : null}
       <Panel>
         <p className="text-sm text-slate-300">
-          action {String(session.endFact?.action ?? "—")} · fact {String(session.endFact?.FactNumber ?? "—")}
+          Zostajesz w pokoju. Gdy na konsoli zacznie się nowa gra, ten telefon sam przejdzie do wyboru imienia i
+          postaci.
         </p>
-        <p className="text-sm text-slate-400">Look at the TV for the fact display. Local factoid libraries are not shipped.</p>
+        <Button data-testid="leave-room" onClick={() => session.disconnect()}>
+          Wyjdź z pokoju
+        </Button>
       </Panel>
+      {session.notice ? <p className="mt-3 text-sm text-amber-200">{session.notice}</p> : null}
     </Shell>
   );
 }
@@ -1375,6 +1421,8 @@ export function ActiveScreen({ session }: { session: BridgeSession }) {
       return <MatchingScreen session={session} />;
     case "endFact":
       return <EndFactScreen session={session} />;
+    case "gameOver":
+      return <GameOverScreen session={session} />;
     default:
       return <HoldingScreen session={session} />;
   }

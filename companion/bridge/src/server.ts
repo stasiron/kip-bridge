@@ -15,7 +15,8 @@ import { bridgeStatus, type BridgeStatus } from "./status.ts";
 import { contentType, resolveStatic } from "./static-files.ts";
 import { UpdateManager } from "./update/manager.ts";
 import { resolveWebRoot } from "./web-root.ts";
-import { currentLogDir, logLine, logWarn } from "./logger.ts";
+import { currentLogDir, feedSince, logLine, logWarn } from "./logger.ts";
+import { defaultSettingsFile, loadRoomSettings, saveRoomSettings } from "./room-settings.ts";
 import { ENERGY_SAVER_HINT, energySaverOn, lastKnownEnergySaver } from "./energy-saver.ts";
 
 const PORTRAIT_LIMIT = 400_000;
@@ -44,6 +45,22 @@ export interface BridgeOptions {
   slotPollMs?: number;
   /** Pause before retrying a bind that failed with EADDRNOTAVAIL (address still tentative). */
   bindRetryMs?: number;
+  /** Where the PC page's options are saved; null keeps them in memory only (tests). */
+  settingsFile?: string | null;
+  /** With auto reset on: how long after the game ends the room is cleared. */
+  autoResetDelayMs?: number;
+}
+
+/** One phone in the room, as the PC page shows it. */
+export interface RoomPlayer {
+  uid: string;
+  playerId: number | null;
+  name: string;
+  avatar: string | null;
+  address: string;
+  connection: string;
+  /** The phone page is open right now (false: it went away and has a few minutes to come back). */
+  online: boolean;
 }
 
 export interface BridgeHandle {
@@ -89,6 +106,9 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
   const socketLocalAddress = new WeakMap<WebSocket, string>();
   let joinChain: Promise<void> = Promise.resolve();
   let activeSessions = 0;
+  const settingsFile = options.settingsFile === undefined ? defaultSettingsFile() : options.settingsFile;
+  let roomSettings = loadRoomSettings(settingsFile);
+  let autoResetTimer: NodeJS.Timeout | null = null;
   let lastPoolLog = "";
   const updates =
     options.updateManager ??
@@ -136,6 +156,15 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
     }
     if (isLoopbackAddress(remote) && url.pathname.startsWith("/api/update")) {
       void handleUpdateApi(req, res, url.pathname);
+      return;
+    }
+    if (url.pathname.startsWith("/api/host/")) {
+      // The room controls are for the PC itself, never for phones.
+      if (!isLoopbackAddress(remote)) {
+        sendJson(res, 404, { error: "not_found" });
+        return;
+      }
+      void handleHostApi(req, res, url);
       return;
     }
     if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/host") {
@@ -562,8 +591,121 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
     }, options.detachGraceMs ?? 300_000);
   }
 
+  function roomPlayers(): RoomPlayer[] {
+    return [...sessions.values()]
+      .filter((managed) => !managed.retired)
+      .map((managed) => {
+        const s = managed.session;
+        return {
+          uid: s.uid,
+          playerId: s.playerId,
+          name: s.playerName ?? s.displayName ?? "(jeszcze bez imienia)",
+          avatar: s.selectedAvatarId,
+          address: s.localAddress,
+          connection: s.connection,
+          online: managed.sockets.size > 0,
+        };
+      })
+      .sort((a, b) => (a.playerId ?? 99) - (b.playerId ?? 99));
+  }
+
+  /**
+   * Sends one phone out of the room: its page goes back to the waiting room and does not rejoin
+   * by itself, and the console sees the player leave.
+   */
+  async function kick(managed: ManagedSession, reason: "kicked" | "room_reset"): Promise<void> {
+    if (managed.retired) return;
+    console.log(
+      `[room] ${reason === "kicked" ? "kick" : "reset"} P${managed.session.playerId ?? "?"} ${managed.session.uid.slice(0, 8)} "${managed.session.playerName ?? managed.session.displayName ?? "-"}"`,
+    );
+    for (const socket of managed.sockets) send(socket, { type: "bridge.kicked", reason });
+    if (managed.detachTimer) clearTimeout(managed.detachTimer);
+    await managed.session.close();
+  }
+
+  async function resetRoom(reason: "manual" | "after_game"): Promise<number> {
+    if (autoResetTimer) clearTimeout(autoResetTimer);
+    autoResetTimer = null;
+    const everyone = [...sessions.values()].filter((managed) => !managed.retired);
+    console.log(`[room] room cleared (${reason === "manual" ? "button Nowa gra" : "auto reset after the game"}): ${everyone.length} phone(s)`);
+    for (const managed of everyone) await kick(managed, "room_reset");
+    return everyone.length;
+  }
+
+  /** Quiz action 15: the console ended the game. With auto reset on, clear the room a bit later. */
+  function noteGameEnd(event: SessionEvent): void {
+    if (event.type !== "event" || event.message?.TypeString !== "ClientQuizCommandMessage") return;
+    if (Number(event.message.action) !== 15) return;
+    if (!roomSettings.autoReset || autoResetTimer) return;
+    const delay = options.autoResetDelayMs ?? 20_000;
+    console.log(`[room] game over; auto reset clears the room in ${Math.round(delay / 1000)} s`);
+    autoResetTimer = setTimeout(() => {
+      autoResetTimer = null;
+      void resetRoom("after_game");
+    }, delay);
+  }
+
+  async function handleHostApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
+    const pathname = url.pathname;
+    if (req.method === "GET" && pathname === "/api/host/room") {
+      sendJson(res, 200, { players: roomPlayers(), settings: roomSettings, autoResetPending: autoResetTimer !== null });
+      return;
+    }
+    if (req.method === "GET" && pathname === "/api/host/log") {
+      sendJson(res, 200, { lines: feedSince(Number(url.searchParams.get("since") ?? 0) || 0) });
+      return;
+    }
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    // A page on another site may POST to 127.0.0.1 too; it cannot add this header without a CORS
+    // preflight, which this server never grants.
+    if (req.headers["x-kip-host"] !== "1") {
+      sendJson(res, 403, { error: "host_header_required" });
+      return;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = await readJsonBody(req);
+    } catch (error) {
+      sendJson(res, 400, { error: "bad_json", detail: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    if (pathname === "/api/host/kick") {
+      const managed = typeof body.uid === "string" ? sessions.get(body.uid.toLowerCase()) : undefined;
+      if (!managed || managed.retired) {
+        sendJson(res, 404, { error: "unknown_player" });
+        return;
+      }
+      await kick(managed, "kicked");
+      sendJson(res, 200, { ok: true, players: roomPlayers() });
+      return;
+    }
+    if (pathname === "/api/host/reset") {
+      const removed = await resetRoom("manual");
+      sendJson(res, 200, { ok: true, removed, players: roomPlayers() });
+      return;
+    }
+    if (pathname === "/api/host/settings") {
+      if (typeof body.autoReset === "boolean") {
+        roomSettings = { ...roomSettings, autoReset: body.autoReset };
+        saveRoomSettings(settingsFile, roomSettings);
+        console.log(`[room] auto reset after each game: ${roomSettings.autoReset ? "on" : "off"}`);
+        if (!roomSettings.autoReset && autoResetTimer) {
+          clearTimeout(autoResetTimer);
+          autoResetTimer = null;
+        }
+      }
+      sendJson(res, 200, { ok: true, settings: roomSettings });
+      return;
+    }
+    sendJson(res, 404, { error: "not_found" });
+  }
+
   function publish(managed: ManagedSession, event: SessionEvent): void {
     traceEvent(managed.session, event);
+    noteGameEnd(event);
     if (event.type === "closed") retire(managed);
     const frame = toFrame(event);
     if (!frame) return;
@@ -627,6 +769,8 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
     updates,
     slots,
     close: async () => {
+      if (autoResetTimer) clearTimeout(autoResetTimer);
+      autoResetTimer = null;
       for (const managed of [...sessions.values()]) {
         if (managed.detachTimer) clearTimeout(managed.detachTimer);
         await managed.session.close();
@@ -731,7 +875,9 @@ function traceEvent(session: PlayLinkSession, event: SessionEvent): void {
       console.log(`[playlink] ${tag} error ${event.code}: ${event.detail}`);
       return;
     case "notice":
-      logLine(tag, `notice ${event.code}: ${event.detail}`);
+      // A resend means the Wi-Fi lost part of a message: worth seeing in the bridge window.
+      if (event.code === "nack_resent") console.log(`[playlink] ${tag} notice ${event.code}: ${event.detail}`);
+      else logLine(tag, `notice ${event.code}: ${event.detail}`);
       return;
     case "closed":
       console.log(`[playlink] ${tag} session closed`);

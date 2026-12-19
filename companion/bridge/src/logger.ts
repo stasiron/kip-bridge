@@ -58,7 +58,37 @@ function write(file: string, text: string): void {
   }
 }
 
+export interface FeedLine {
+  /** Increasing number, for "give me what is new since n". */
+  n: number;
+  time: string;
+  level: "INFO" | "TRACE" | "ERROR" | "FATAL";
+  text: string;
+}
+
+/** Last lines for the log view on the PC page (/host). Kept in memory only. */
+const FEED_SIZE = 1500;
+const feed: FeedLine[] = [];
+let feedCounter = 0;
+
+function remember(level: string, text: string): void {
+  const time = stamp().slice(11, 19);
+  const kind = level.trim() as FeedLine["level"];
+  for (const line of text.split(/\r?\n/)) {
+    feedCounter += 1;
+    feed.push({ n: feedCounter, time, level: kind, text: line });
+  }
+  while (feed.length > FEED_SIZE) feed.shift();
+}
+
+/** Lines newer than `since`, oldest first. */
+export function feedSince(since = 0): FeedLine[] {
+  if (since <= 0) return feed.slice();
+  return feed.filter((line) => line.n > since);
+}
+
 function append(level: string, text: string): void {
+  remember(level, text);
   const file = fileFor();
   if (!file) return;
   const lines = text.split(/\r?\n/).map((line) => `${stamp()} ${level} ${line}`);

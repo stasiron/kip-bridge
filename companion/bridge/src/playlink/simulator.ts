@@ -30,6 +30,16 @@ export class ConsoleSimulator {
   dropInbound = 0;
   nackNextData = false;
   suppressNextAcks = 0;
+  /**
+   * Fragment indexes to lose once, in the next message long enough to have them (like the PS4
+   * on 2026-12-19, which lost the tail of a selfie). On that message's last fragment the
+   * simulator NACKs with a bitmap of what is missing, as the console does.
+   */
+  loseFragments: number[] = [];
+  /** NACKs sent because of loseFragments. */
+  readonly nacksSent: { messageId: number; missing: number[] }[] = [];
+  private lossMessageId: number | null = null;
+  private readonly lost = new Set<number>();
   private readonly clients = new Map<string, ClientRecord>();
   private readonly players = new Map<string, { playerId: number; slotId: number; profile: ClientRecord["profile"] }>();
   private nextPlayerId = 1;
@@ -104,7 +114,9 @@ export class ConsoleSimulator {
       this.dropInbound -= 1;
       return;
     }
+    if (this.loseFragment(client, payload, address)) return;
     const decoded = client.decoder.decode(payload);
+    this.nackLostTail(client, payload, address);
     if (decoded.kind === "connectionInit" && client.playerId !== null) {
       client.greeted = false;
       client.decoder = new ProtocolDecoder();
@@ -140,6 +152,37 @@ export class ConsoleSimulator {
     if (decoded.kind === "error") {
       client.messages.push({ TypeString: "decode-error", detail: decoded.message });
     }
+  }
+
+  /** True when this fragment is dropped on purpose (see loseFragments). */
+  private loseFragment(_client: ClientRecord, payload: Buffer, _address: string): boolean {
+    if (this.loseFragments.length === 0 || payload.length < 22 || payload[0] !== 0xae || payload[1] !== 0x7f) return false;
+    const messageId = payload.readInt32LE(2);
+    const total = payload.readInt32LE(6);
+    const index = payload.readInt32LE(10);
+    if (this.lossMessageId === null) {
+      // Only a message that has every listed fragment and a later one to carry the NACK.
+      if (total <= Math.max(...this.loseFragments) + 1) return false;
+      this.lossMessageId = messageId;
+    }
+    if (messageId !== this.lossMessageId) return false;
+    if (this.loseFragments.includes(index) && !this.lost.has(index)) {
+      this.lost.add(index);
+      return true;
+    }
+    return false;
+  }
+
+  private nackLostTail(client: ClientRecord, payload: Buffer, address: string): void {
+    if (this.lossMessageId === null || payload.length < 22 || payload[0] !== 0xae || payload[1] !== 0x7f) return;
+    const messageId = payload.readInt32LE(2);
+    const total = payload.readInt32LE(6);
+    const index = payload.readInt32LE(10);
+    if (messageId !== this.lossMessageId || index !== total - 1 || this.nacksSent.length > 0) return;
+    const nack = client.encoder.encodeAck(messageId);
+    for (const lostIndex of this.lost) nack[6 + (lostIndex >> 3)] |= 1 << (lostIndex & 7);
+    this.nacksSent.push({ messageId, missing: [...this.lost].sort((a, b) => a - b) });
+    this.reply(address, nack);
   }
 
   private greet(client: ClientRecord): void {

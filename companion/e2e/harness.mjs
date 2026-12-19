@@ -33,6 +33,8 @@ const noSlots = {
 };
 const bridge = createBridge({
   slots: noSlots,
+  // Never read or change the real PC page options (auto reset) from a test bridge.
+  settingsFile: null,
   endpoints: ENDPOINTS,
   joinCode: JOIN_CODE,
   probeIntervalMs: 40,
