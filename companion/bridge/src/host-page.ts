@@ -3,8 +3,11 @@ import { qrSvg } from "./qr.ts";
 
 export interface HostPageInput {
   joinCode: string;
+  /** Phone URLs, each already carrying the join code in its #k= fragment. */
   urls: string[];
   status: BridgeStatus;
+  /** Folder with the daily log files, shown for bug reports. */
+  logDir?: string | null;
 }
 
 function escapeHtml(value: string): string {
@@ -24,76 +27,79 @@ function escapeHtml(value: string): string {
   });
 }
 
+/** Address part of a phone URL, without the join code, for display. */
+function displayUrl(url: string): string {
+  return url.replace(/#.*$/, "");
+}
+
 /**
- * Operator page. The caller must serve this only to loopback.
- * The QR encodes the LAN URL. It does not encode the join code.
+ * Operator page. The caller must serve this only to loopback (it shows the join code).
+ * The QR opens the phone page with the join code in the URL fragment, so scanning is enough.
  */
 export function renderHostPage(input: HostPageInput): string {
   const urls = input.urls;
-  const cards =
+  const qrBlock =
     urls.length === 0
       ? `<section class="warn">
-          <h2>No LAN address</h2>
-          <p>This PC has no Wi-Fi or Ethernet IPv4 address. A phone cannot open the controller until this computer is on the same network as the PlayStation.</p>
-          <ol>
-            <li>Join the same Wi-Fi as the console. Avoid guest networks and client isolation.</li>
-            <li>Close this window and start the bridge again.</li>
-            <li>If the console is asleep, wake it and type its IP on the phone. Settings, Network, View Connection Status.</li>
-          </ol>
+          <h2>Komputer nie jest w sieci</h2>
+          <p>Podłącz ten komputer do tej samej sieci Wi-Fi co PlayStation, potem zamknij i włącz most ponownie. Sieć dla gości zwykle nie działa.</p>
         </section>`
       : urls
-          .map((url) => {
-            const safe = escapeHtml(url);
-            return `<section class="card">
-              <h2>Phone URL</h2>
-              <p class="url">${safe}</p>
+          .map(
+            (url) => `<section class="qrcard">
               <div class="qr">${qrSvg(url)}</div>
-              <p>Scan with the phone camera. The page opens in Safari or Chrome. Then type the join code.</p>
-            </section>`;
-          })
+              <p class="url">${escapeHtml(displayUrl(url))}</p>
+            </section>`,
+          )
           .join("\n");
 
-  const bound = input.status.playlink.bound;
+  const active = input.status.sessions.active;
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="pl">
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>Knowledge Is Power bridge</title>
+  <title>Knowledge Is Power — most</title>
   <style>
     body { margin: 0; font-family: Segoe UI, sans-serif; background: #07141f; color: #e7f6f8; }
-    main { max-width: 720px; margin: 0 auto; padding: 28px 20px 48px; }
-    h1 { font-size: 1.8rem; margin: 0 0 8px; }
-    .code { font-family: Consolas, monospace; font-size: 2.4rem; letter-spacing: 0.18em; background: #10283a; display: inline-block; padding: 8px 14px; }
-    .card, .warn { border: 1px solid #1d4e63; background: #0c1e2c; padding: 16px; margin-top: 16px; }
-    .warn { border-color: #a16207; }
-    .url { font-family: Consolas, monospace; font-size: 1.1rem; word-break: break-all; }
-    .qr svg { width: min(280px, 80vw); height: auto; background: #fff; }
+    main { max-width: 760px; margin: 0 auto; padding: 28px 20px 48px; text-align: center; }
+    h1 { font-size: 2rem; margin: 4px 0 6px; }
+    .lead { font-size: 1.25rem; margin: 0 0 18px; color: #bfe9ee; }
+    .qrcards { display: flex; flex-wrap: wrap; gap: 18px; justify-content: center; }
+    .qrcard { background: #fff; padding: 16px 16px 10px; }
+    .qr svg { width: min(320px, 80vw); height: auto; display: block; }
     .qr svg rect { fill: #000; }
-    ol { padding-left: 1.2rem; }
-    #state { margin-top: 12px; }
+    .url { color: #333; font-family: Consolas, monospace; margin: 8px 0 0; }
+    .warn { border: 1px solid #a16207; background: #241a06; padding: 16px; }
+    .players { font-size: 1.5rem; margin: 22px 0 4px; }
+    .small { color: #8fb4bf; font-size: 0.9rem; }
+    .code { font-family: Consolas, monospace; letter-spacing: 0.15em; color: #e7f6f8; }
+    details { text-align: left; margin-top: 22px; border: 1px solid #1d4e63; background: #0c1e2c; padding: 10px 14px; }
+    summary { cursor: pointer; color: #8fb4bf; }
+    details p { margin: 8px 0; }
+    button { font: inherit; padding: 6px 12px; }
   </style>
 </head>
 <body>
   <main>
-    <p>Knowledge Is Power</p>
-    <h1>Bridge on this PC</h1>
-    <p>Type this join code on the phone. It is not inside the QR code, and it is not sent to other computers.</p>
-    <p class="code">${escapeHtml(input.joinCode)}</p>
-    ${cards}
-    <section class="card" id="state">
-      <h2>Connection</h2>
-      <p id="udp">${bound ? "A phone has joined. UDP 9060 is open toward the console." : "UDP 9060 is closed until a phone joins with this code."}</p>
-      <p id="sessions">${input.status.sessions.active} player session(s). ${input.status.sessions.free} of ${input.status.sessions.endpoints} host address(es) still free.</p>
-      <p id="playable">PlayLink addresses: ${(input.status.sessions.playable ?? []).join(", ") || "(none)"}</p>
-      <p>One host IPv4 address can carry one browser player. A second phone needs a second address on this PC (see docs/multiplayer.md). This program will not change Windows network settings without your consent.</p>
-      <p>If Discover finds nothing, type the PlayStation IP on the phone. Real console play is still unverified until you try it on your own PS4 or PS5.</p>
-      <p>Press Wyłącz (Stop) in the bridge app, or close that window, to stop. Allow the app on private networks if Windows Firewall asks (TCP 8787, and UDP 9060 after a join).</p>
-    </section>
-    <section class="card" id="updates">
-      <h2>Updates</h2>
-      <p>Version <span id="appVersion">…</span></p>
-      <p id="updateStatus">Checking is optional. Updates never download until you press Update Now.</p>
+    <p class="small">Knowledge Is Power</p>
+    <h1>Zeskanuj kod telefonem</h1>
+    <p class="lead">Otwórz aparat w telefonie i nakieruj go na kod. Telefon sam znajdzie konsolę.</p>
+    <div class="qrcards">${qrBlock}</div>
+    <p class="players" id="players">Podłączone telefony: ${active}</p>
+    <p class="small">Nie działa skanowanie? Otwórz adres pod kodem i wpisz kod <span class="code">${escapeHtml(input.joinCode)}</span></p>
+
+    <details id="details">
+      <summary>Szczegóły i pomoc</summary>
+      <p id="udp">${input.status.playlink.bound ? "Most rozmawia z konsolą." : "Żaden telefon jeszcze nie dołączył."}</p>
+      <p id="sessions">Wolne miejsca dla telefonów: ${input.status.sessions.free} (adresy: ${escapeHtml((input.status.sessions.playable ?? []).join(", ") || "brak")})</p>
+      <p>Telefon, komputer i PlayStation muszą być w tej samej sieci Wi-Fi. Najpierw uruchom grę na konsoli.</p>
+      <p>Logi do zgłaszania błędów: <span class="code" id="logDir">${escapeHtml(input.logDir ?? "(wyłączone)")}</span></p>
+    </details>
+
+    <details id="updates">
+      <summary>Aktualizacje (wersja <span id="appVersion">…</span>)</summary>
+      <p id="updateStatus">Nic nie pobiera się samo. Check for Updates sprawdza, czy jest nowa wersja.</p>
       <p id="updateDetail"></p>
       <div id="updateActions" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
         <button type="button" id="checkUpdates">Check for Updates</button>
@@ -101,24 +107,25 @@ export function renderHostPage(input: HostPageInput): string {
         <button type="button" id="updateLater" hidden>Later</button>
         <button type="button" id="installUpdate" hidden>Install &amp; Restart</button>
       </div>
+      <p class="small">Uwaga: aktualizacja zastąpi tę wersję wersją z GitHuba autora.</p>
       <progress id="updateProgress" max="100" value="0" hidden style="width:100%;margin-top:8px"></progress>
-    </section>
+    </details>
   </main>
   <script>
     async function tick() {
       const response = await fetch("/api/status", { cache: "no-store" });
       const body = await response.json();
+      document.getElementById("players").textContent = "Podłączone telefony: " + body.sessions.active;
       document.getElementById("udp").textContent = body.playlink.bound
-        ? "A phone has joined. UDP 9060 is open toward the console."
-        : "UDP 9060 is closed until a phone joins with the code on this page.";
+        ? "Most rozmawia z konsolą."
+        : "Żaden telefon jeszcze nie dołączył.";
       document.getElementById("sessions").textContent =
-        body.sessions.active + " player session(s). " + body.sessions.free + " of " + body.sessions.endpoints + " host address(es) still free.";
-      document.getElementById("playable").textContent =
-        "PlayLink addresses: " + ((body.sessions.playable && body.sessions.playable.length) ? body.sessions.playable.join(", ") : "(none)");
+        "Wolne miejsca dla telefonów: " + body.sessions.free + " (adresy: " +
+        ((body.sessions.playable && body.sessions.playable.length) ? body.sessions.playable.join(", ") : "brak") + ")";
       if (body.update) renderUpdate(body.update);
     }
     function renderUpdate(update) {
-      document.getElementById("appVersion").textContent = update.currentVersion || "unknown";
+      document.getElementById("appVersion").textContent = update.currentVersion || "?";
       const status = document.getElementById("updateStatus");
       const detail = document.getElementById("updateDetail");
       const updateNow = document.getElementById("updateNow");
@@ -130,29 +137,29 @@ export function renderHostPage(input: HostPageInput): string {
       installUpdate.hidden = true;
       progress.hidden = true;
       if (update.state === "available") {
-        status.textContent = "KIP-Bridge Update Available";
-        detail.textContent = "Current version: " + update.currentVersion + " — New version: " + update.availableVersion + (update.releaseNotes ? " — " + update.releaseNotes : "");
+        status.textContent = "Jest nowa wersja";
+        detail.textContent = "Obecna: " + update.currentVersion + " — nowa: " + update.availableVersion + (update.releaseNotes ? " — " + update.releaseNotes : "");
         updateNow.hidden = false;
         updateLater.hidden = false;
       } else if (update.state === "downloading") {
-        status.textContent = "Downloading update…";
+        status.textContent = "Pobieranie…";
         detail.textContent = update.availableVersion || "";
         progress.hidden = false;
         progress.value = update.progressPercent || 0;
       } else if (update.state === "ready") {
         status.textContent = update.sessionsActive
-          ? "Update downloaded. Waiting until no PlayLink session is active."
-          : "Update verified. Install when ready.";
+          ? "Pobrano. Instalacja po zakończeniu gry."
+          : "Pobrano i sprawdzono. Można zainstalować.";
         detail.textContent = update.availableVersion || "";
         installUpdate.hidden = !!update.sessionsActive;
       } else if (update.state === "error") {
-        status.textContent = "Update check failed";
-        detail.textContent = update.error || "unknown error";
+        status.textContent = "Sprawdzanie nie powiodło się";
+        detail.textContent = update.error || "";
       } else if (update.state === "up_to_date") {
-        status.textContent = "Up to date";
+        status.textContent = "Brak nowszej wersji";
         detail.textContent = "";
       } else {
-        status.textContent = "Updates never download until you press Update Now.";
+        status.textContent = "Nic nie pobiera się samo.";
         detail.textContent = update.error || "";
       }
     }

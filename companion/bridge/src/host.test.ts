@@ -27,6 +27,8 @@ test("QR matrix has finder cores and a quiet-sized version for a LAN URL", () =>
   const picture = qrAscii(url);
   assert.ok(picture.includes("██"));
   assert.equal(qrMatrix(url).length, matrix.length);
+  // The longest phone URL (join code in the fragment) still fits this encoder.
+  assert.ok(qrMatrix("http://192.168.100.200:8787/#k=ABCD2345").length >= 25);
 });
 
 test("host page shows the join code and status JSON does not", async () => {
@@ -47,8 +49,10 @@ test("host page shows the join code and status JSON does not", async () => {
     assert.equal(host.status, 200);
     assert.equal(html.includes(JOIN), true);
     assert.equal(html.includes("<svg"), true);
-    assert.equal(html.includes("UDP 9060 is closed"), true);
+    assert.equal(html.includes("Zeskanuj kod telefonem"), true);
     assert.equal(html.includes("Check for Updates"), true);
+    // The address shown under the QR never includes the code; the QR itself carries it.
+    assert.equal(html.includes(`#k=${JOIN}`), false);
 
     const page = await fetch(`http://127.0.0.1:${port}/`);
     const pageHtml = await page.text();

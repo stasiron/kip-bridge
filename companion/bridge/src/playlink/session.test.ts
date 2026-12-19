@@ -428,6 +428,26 @@ describe("playlink sessions", { concurrency: false }, () => {
         "category choice on second session",
       );
       assert.equal(sim.client("127.0.0.1")?.messages.some((message) => message.ChosenCategoryIndex === 2) ?? false, false);
+
+      // Once the console offered three categories, a door number such as 8 is refused, not forwarded.
+      sim.sendMessage("127.0.0.2", {
+        TypeString: "KnowledgeIsPower.ServerCategorySelectChoices",
+        CategoryChoices: [
+          { DisplayText: "A", DoorIndex: 1, ChoiceType: 8 },
+          { DisplayText: "B", DoorIndex: 0, ChoiceType: 8 },
+          { DisplayText: "C", DoorIndex: 8, ChoiceType: 8 },
+        ],
+      });
+      await waitFor(
+        () => second.frames.some((frame) => (frame.message as { TypeString?: string } | undefined)?.TypeString === "KnowledgeIsPower.ServerCategorySelectChoices"),
+        "categories offered",
+      );
+      second.ws.send(JSON.stringify({
+        type: "bridge.command",
+        message: { TypeString: "KnowledgeIsPower.ClientCategorySelectChoice", ChosenCategoryIndex: 8 },
+      }));
+      await waitFor(() => second.frames.some((frame) => frame.code === "bad_command"), "out-of-range category refused");
+      assert.equal(sim.client("127.0.0.2")?.messages.some((message) => message.ChosenCategoryIndex === 8) ?? false, false);
     } finally {
       await bridge.close();
       await sim.close();
@@ -554,6 +574,23 @@ describe("playlink sessions", { concurrency: false }, () => {
           Request: true,
         },
       }));
+      // Until the console confirms the avatar, a portrait (and its profile) is refused.
+      ws.send(JSON.stringify({
+        type: "bridge.portrait",
+        playerName: "Ada",
+        imageBase64: jpeg.toString("base64"),
+      }));
+      await waitFor(() => frames.some((frame) => frame.code === "avatar_not_confirmed"), "unconfirmed avatar refused");
+      sim.sendMessage("127.0.0.1", {
+        TypeString: "KnowledgeIsPower.ServerAvatarRequestResponseMessage",
+        RequestID: "11111111-1111-1111-1111-111111111111",
+        AvatarID: "COWGIRL",
+        Available: true,
+      });
+      await waitFor(
+        () => frames.some((frame) => frame.type === "bridge.event" && (frame.message as { TypeString?: string })?.TypeString === "KnowledgeIsPower.ServerAvatarRequestResponseMessage"),
+        "avatar confirmed",
+      );
       ws.send(JSON.stringify({
         type: "bridge.portrait",
         playerName: "Ada",

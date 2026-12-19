@@ -83,7 +83,11 @@ export class PlayLinkSession {
   readonly images = new Map<string, Buffer>();
   lastScreen: WireMessage | null = null;
   selectedAvatarId: string | null = null;
+  /** The console answered ServerAvatarRequestResponse Available=true for selectedAvatarId. */
+  avatarConfirmed = false;
   playerName: string | null = null;
+  /** How many categories the console offered last; ClientCategorySelectChoice must stay inside it. */
+  categoryChoiceCount: number | null = null;
 
   get decades(): boolean {
     return this.encoder.decades;
@@ -178,6 +182,11 @@ export class PlayLinkSession {
       this.onEvent({ type: "error", code: "not_connected", detail: "the console has not acknowledged this session" });
       return;
     }
+    const refused = this.checkCommand(message);
+    if (refused) {
+      this.onEvent({ type: "error", code: "bad_command", detail: refused });
+      return;
+    }
     this.noteLocalCommand(message);
     this.transmit(message);
   }
@@ -185,6 +194,14 @@ export class PlayLinkSession {
   sendPortrait(jpeg: Buffer, playerName: string, imageGuid: string = randomUUID()): void {
     if (!this.selectedAvatarId) {
       this.onEvent({ type: "error", code: "avatar_required", detail: "select an avatar before sending a portrait" });
+      return;
+    }
+    if (!this.avatarConfirmed) {
+      this.onEvent({
+        type: "error",
+        code: "avatar_not_confirmed",
+        detail: `the console has not confirmed avatar ${this.selectedAvatarId} for this player yet`,
+      });
       return;
     }
     if (jpeg.length < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) {
@@ -222,12 +239,34 @@ export class PlayLinkSession {
     for (const packet of second.image.packets) this.write(packet);
   }
 
+  /**
+   * Refuses values the console is known to crash on (CE-34878-0) instead of forwarding them.
+   * Returns the reason, or null when the message may go out.
+   */
+  private checkCommand(message: Record<string, unknown>): string | null {
+    if (message.TypeString === "KnowledgeIsPower.ClientCategorySelectChoice") {
+      const index = message.ChosenCategoryIndex;
+      const count = this.categoryChoiceCount;
+      if (typeof index !== "number" || !Number.isInteger(index)) return `ChosenCategoryIndex ${String(index)} is not a whole number`;
+      if (index !== -1 && count != null && (index < 0 || index >= count)) {
+        return `ChosenCategoryIndex ${index} is outside the ${count} categories offered (0..${count - 1}); not sent, it would crash the game`;
+      }
+    }
+    return null;
+  }
+
   private noteLocalCommand(message: Record<string, unknown>): void {
     if (message.TypeString === "KnowledgeIsPower.ClientRequestAvatarMessage" && message.Request === true) {
-      if (typeof message.AvatarID === "string") this.selectedAvatarId = message.AvatarID;
+      if (typeof message.AvatarID === "string") {
+        this.selectedAvatarId = message.AvatarID;
+        this.avatarConfirmed = false;
+      }
     }
     if (message.TypeString === "KnowledgeIsPower.ClientRequestAvatarMessage" && message.Request === false) {
-      if (message.AvatarID === this.selectedAvatarId) this.selectedAvatarId = null;
+      if (message.AvatarID === this.selectedAvatarId) {
+        this.selectedAvatarId = null;
+        this.avatarConfirmed = false;
+      }
     }
     if (message.TypeString === "KnowledgeIsPower.ClientPowerPlayChoice") this.powerPlayChoiceSent = true;
     if (message.TypeString === "KnowledgeIsPower.ClientTriviaAnswer") {
@@ -334,6 +373,9 @@ export class PlayLinkSession {
     if (!MESSAGE_FIELDS[message.TypeString]) {
       this.onEvent({ type: "notice", code: "unknown_type", detail: message.TypeString });
     }
+    if (message.TypeString === "KnowledgeIsPower.ServerCategorySelectChoices" && Array.isArray(message.CategoryChoices)) {
+      this.categoryChoiceCount = message.CategoryChoices.length;
+    }
     switch (message.TypeString) {
       case "InterfaceVersionMessage":
         if (typeof message.InterfaceVersion === "string" && message.InterfaceVersion.startsWith("KIP2_")) {
@@ -377,6 +419,17 @@ export class PlayLinkSession {
         return;
       case "KnowledgeIsPower.ServerAvatarStatusMessage":
         this.avatars.push(message);
+        return;
+      case "KnowledgeIsPower.ServerAvatarRequestResponseMessage":
+        // Android only uses an avatar the console confirmed. Two phones on one avatar card
+        // must never both send a profile with it.
+        if (message.AvatarID === this.selectedAvatarId) {
+          if (message.Available === true) this.avatarConfirmed = true;
+          else {
+            this.selectedAvatarId = null;
+            this.avatarConfirmed = false;
+          }
+        }
         return;
       case "KnowledgeIsPower.ServerBeginPowerPlayPhase":
         this.powerPlayChoiceSent = false;
@@ -437,7 +490,10 @@ export class PlayLinkSession {
         return;
       case "RejoiningClientOwnProfileMessage":
         if (typeof message.Name === "string") this.playerName = message.Name;
-        if (typeof message.AvatarID === "string") this.selectedAvatarId = message.AvatarID;
+        if (typeof message.AvatarID === "string") {
+          this.selectedAvatarId = message.AvatarID;
+          this.avatarConfirmed = true;
+        }
         this.publishState();
         return;
       default:

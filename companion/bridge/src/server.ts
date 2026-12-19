@@ -15,6 +15,7 @@ import { bridgeStatus, type BridgeStatus } from "./status.ts";
 import { contentType, resolveStatic } from "./static-files.ts";
 import { UpdateManager } from "./update/manager.ts";
 import { resolveWebRoot } from "./web-root.ts";
+import { currentLogDir, logLine } from "./logger.ts";
 
 const PORTRAIT_LIMIT = 400_000;
 const JOIN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -59,6 +60,14 @@ interface ManagedSession {
   consolePort: number;
   retired: boolean;
   detachTimer: NodeJS.Timeout | null;
+}
+
+/**
+ * The phone URL inside the QR. The join code rides in the fragment (#k=...), which the browser
+ * never sends to any server; the phone page reads it, remembers it and removes it from the address.
+ */
+export function phoneUrl(address: string, port: number, joinCode: string): string {
+  return `http://${address}:${port}/#k=${joinCode}`;
 }
 
 export function createJoinCode(): string {
@@ -134,8 +143,9 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
       const port = req.socket.localPort ?? 0;
       const html = renderHostPage({
         joinCode,
-        urls: lanIpv4Addresses().map((address) => `http://${address}:${port}/`),
+        urls: lanIpv4Addresses().map((address) => phoneUrl(address, port, joinCode)),
         status: status(),
+        logDir: currentLogDir(),
       });
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
@@ -237,6 +247,9 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
         return;
       case "bridge.disconnect":
         await enqueue(() => disconnect(ws));
+        return;
+      case "bridge.clientLog":
+        clientLog(ws, frame);
         return;
       default:
         send(ws, { type: "bridge.rejected", reason: "not_joined" });
@@ -448,6 +461,19 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
     managed.session.sendCommand(record);
   }
 
+  /** A phone reports its own error or a step it took, so one log file shows both sides. */
+  function clientLog(ws: WebSocket, frame: Record<string, unknown>): void {
+    const level = frame.level === "error" ? "error" : "info";
+    const text = typeof frame.message === "string" ? frame.message.slice(0, 2000) : "";
+    if (!text) return;
+    const managed = socketSession.get(ws);
+    const who = managed
+      ? `P${managed.session.playerId ?? "?"} ${managed.session.uid.slice(0, 8)}`
+      : `phone ${socketLocalAddress.get(ws) ?? "?"}`;
+    if (level === "error") console.log(`[phone] ${who} ${text}`);
+    else logLine(`phone ${who}`, text);
+  }
+
   function portrait(ws: WebSocket, frame: Record<string, unknown>): void {
     const managed = socketSession.get(ws);
     if (!managed) {
@@ -468,6 +494,9 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
       return;
     }
     const guid = typeof frame.imageGuid === "string" ? frame.imageGuid : undefined;
+    console.log(
+      `[playlink] P${managed.session.playerId ?? "?"} portrait ${jpeg.length} bytes ${jpegSize(jpeg)} name="${frame.playerName}" avatar=${managed.session.selectedAvatarId ?? "-"}`,
+    );
     managed.session.sendPortrait(jpeg, frame.playerName, guid);
   }
 
@@ -520,10 +549,12 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
     if (managed.retired || managed.sockets.size > 0) return;
     managed.detachTimer = setTimeout(() => {
       void managed.session.close();
-    }, options.detachGraceMs ?? 60_000);
+      // 5 minutes: a phone that reloads the page (camera app, crash, screen lock) gets its seat back.
+    }, options.detachGraceMs ?? 300_000);
   }
 
   function publish(managed: ManagedSession, event: SessionEvent): void {
+    traceEvent(managed.session, event);
     if (event.type === "closed") retire(managed);
     const frame = toFrame(event);
     if (!frame) return;
@@ -612,6 +643,7 @@ function snapshot(session: PlayLinkSession): Record<string, unknown> {
     decades: session.decades,
     gameId: session.gameId,
     selectedAvatarId: session.selectedAvatarId,
+    avatarConfirmed: session.avatarConfirmed,
     playerName: session.playerName,
     avatars: session.avatars,
     images: [...session.images.entries()].map(([guid, jpeg]) => ({ guid, bytes: jpeg.length })),
@@ -648,6 +680,84 @@ function toFrame(event: SessionEvent): Record<string, unknown> | null {
     default:
       return null;
   }
+}
+
+/** Names of the categories each session was offered last, for readable log lines. */
+const lastCategories = new WeakMap<PlayLinkSession, string[]>();
+
+/** Protocol trace for the log file. Never includes image bytes. */
+function traceEvent(session: PlayLinkSession, event: SessionEvent): void {
+  const tag = `P${session.playerId ?? "?"} ${session.uid.slice(0, 8)} ${session.localAddress}`;
+  switch (event.type) {
+    case "state":
+      logLine(tag, `state ${event.connection} player=${event.playerId ?? "-"} slot=${event.slotId ?? "-"}`);
+      return;
+    case "event": {
+      logLine(tag, `console -> ${describeMessage(event.message)}`);
+      const choices = event.message?.CategoryChoices;
+      if (event.message?.TypeString === "KnowledgeIsPower.ServerCategorySelectChoices" && Array.isArray(choices)) {
+        lastCategories.set(session, choices.map((c) => String((c as { DisplayText?: unknown }).DisplayText ?? "?")));
+        logLine(
+          tag,
+          `GRA kategorie: ${choices
+            .map((c, i) => `#${i} "${(c as { DisplayText?: unknown }).DisplayText}" (drzwi ${(c as { DoorIndex?: unknown }).DoorIndex})`)
+            .join(", ")}`,
+        );
+      }
+      return;
+    }
+    case "sent": {
+      logLine(tag, `phone  -> ${describeMessage(event.message)} (msg ${event.messageId})`);
+      if (event.message?.TypeString === "KnowledgeIsPower.ClientCategorySelectChoice") {
+        const index = Number(event.message.ChosenCategoryIndex);
+        const names = lastCategories.get(session) ?? [];
+        logLine(tag, `GRA wybór kategorii #${index} = ${index === -1 ? "(brak)" : `"${names[index] ?? "POZA LISTĄ"}"`}`);
+      }
+      return;
+    }
+    case "image":
+      logLine(tag, `console -> image ${event.guid} ${event.jpeg.length} bytes`);
+      return;
+    case "error":
+      console.log(`[playlink] ${tag} error ${event.code}: ${event.detail}`);
+      return;
+    case "notice":
+      logLine(tag, `notice ${event.code}: ${event.detail}`);
+      return;
+    case "closed":
+      console.log(`[playlink] ${tag} session closed`);
+      return;
+    default:
+      return;
+  }
+}
+
+/** "WxH" from the first JPEG SOF marker, for the log. */
+function jpegSize(jpeg: Buffer): string {
+  let i = 2;
+  while (i + 9 < jpeg.length) {
+    if (jpeg[i] !== 0xff) return "?x?";
+    const marker = jpeg[i + 1];
+    const length = jpeg.readUInt16BE(i + 2);
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return `${jpeg.readUInt16BE(i + 7)}x${jpeg.readUInt16BE(i + 5)}${marker === 0xc2 ? " progressive" : ""}`;
+    }
+    i += 2 + length;
+  }
+  return "?x?";
+}
+
+function describeMessage(message: Record<string, unknown> | undefined): string {
+  if (!message) return "(none)";
+  const { TypeString: type, ...rest } = message;
+  let body = "";
+  try {
+    body = JSON.stringify(rest);
+  } catch {
+    body = "";
+  }
+  if (body.length > 4000) body = body.slice(0, 4000) + "…";
+  return `${String(type)} ${body}`;
 }
 
 function sleep(ms: number): Promise<void> {

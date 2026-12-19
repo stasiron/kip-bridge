@@ -14,7 +14,7 @@ import {
   TypeString,
   errorHint,
 } from "./types";
-import { getOrCreateDeviceUid } from "./uid";
+import { forgetJoinCode, getOrCreateDeviceUid, rememberConsole, rememberJoinCode } from "./uid";
 
 export type GamePhase =
   | "connect"
@@ -49,6 +49,10 @@ export interface BridgeSession {
   phase: GamePhase;
   avatars: AvatarStatus[];
   selectedAvatarId: string | null;
+  /** The console confirmed selectedAvatarId for this player (Android waits for this too). */
+  avatarConfirmed: boolean;
+  /** The console sent ClientQuizCommand READY: the start button works now. */
+  readyEnabled: boolean;
   playerName: string | null;
   lastScreen: WireMessage | null;
   holdingText: string;
@@ -81,6 +85,8 @@ export interface BridgeSession {
   requestImage: (guid: string) => void;
   setLocalPlayerName: (name: string) => void;
   markProfileSubmitted: () => void;
+  /** Write a line into the PC bridge's log file. */
+  log: (message: string, level?: "info" | "error") => void;
 }
 
 function sessionUrl(): string {
@@ -147,7 +153,17 @@ const JOIN_REFUSED_CODES = new Set([
   "slots_unavailable",
   "slot_add_failed",
   "connect_timeout",
+  "udp_bind_failed",
+  "no_lan_address",
+  "bad_console_address",
+  "session_conflict",
+  "join_timeout",
 ]);
+/**
+ * Longest a join may stay in probing/handshaking before the phone gives up.
+ * Covers adding a seat (bridge waits up to 15 s) plus the 5 s console handshake.
+ */
+const JOIN_TIMEOUT_MS = 30_000;
 
 export function useBridge(): BridgeSession {
   const [ready, setReady] = useState(false);
@@ -164,6 +180,10 @@ export function useBridge(): BridgeSession {
   const [phase, setPhase] = useState<GamePhase>("connect");
   const [avatars, setAvatars] = useState<AvatarStatus[]>([]);
   const [selectedAvatarId, setSelectedAvatarId] = useState<string | null>(null);
+  const [avatarConfirmed, setAvatarConfirmed] = useState(false);
+  const [readyEnabled, setReadyEnabled] = useState(false);
+  const selectedAvatarRef = useRef<string | null>(null);
+  selectedAvatarRef.current = selectedAvatarId;
   const [playerName, setPlayerName] = useState<string | null>(null);
   const [lastScreen, setLastScreen] = useState<WireMessage | null>(null);
   const [holdingText, setHoldingText] = useState("Look at the TV");
@@ -191,14 +211,57 @@ export function useBridge(): BridgeSession {
   const wsRef = useRef<WebSocket | null>(null);
   const joinPayloadRef = useRef<{ code: string; consoleHost: string; consolePort?: number } | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const joinTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const intentionalClose = useRef(false);
   const activeTriviaId = useRef<string | null>(null);
   const overrideSentRef = useRef(false);
   const sendRawRef = useRef<(payload: Record<string, unknown>) => void>(() => {});
 
-  const pushError = useCallback((code: string, detail: string) => {
-    setError({ code, detail, hint: errorHint(code) });
+  /** Sends a line to the bridge log file; silently dropped while the socket is down. */
+  const log = useCallback((message: string, level: "info" | "error" = "info") => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify({ type: "bridge.clientLog", level, message }));
+    } catch {
+      /* ignore */
+    }
   }, []);
+
+  const pushError = useCallback(
+    (code: string, detail: string) => {
+      setError({ code, detail, hint: errorHint(code) });
+      log(`error ${code}: ${detail}`, "error");
+    },
+    [log],
+  );
+
+  // Page crashes and script errors on the phone end up in the PC log too.
+  useEffect(() => {
+    const onError = (event: ErrorEvent) => log(`script error: ${event.message} at ${event.filename}:${event.lineno}`, "error");
+    const onRejection = (event: PromiseRejectionEvent) =>
+      log(`unhandled rejection: ${event.reason instanceof Error ? event.reason.message : String(event.reason)}`, "error");
+    window.addEventListener("error", onError);
+    window.addEventListener("unhandledrejection", onRejection);
+    return () => {
+      window.removeEventListener("error", onError);
+      window.removeEventListener("unhandledrejection", onRejection);
+    };
+  }, [log]);
+
+  const clearJoinTimer = useCallback(() => {
+    if (joinTimer.current) clearTimeout(joinTimer.current);
+    joinTimer.current = null;
+  }, []);
+
+  /** Stop trying to join: no automatic re-join on reconnect, button enabled again. */
+  const abandonJoin = useCallback(() => {
+    clearJoinTimer();
+    joinPayloadRef.current = null;
+    setJoined(false);
+    setConnection(null);
+    setPhase("connect");
+  }, [clearJoinTimer]);
 
   const categoryRef = useRef<WireMessage | null>(null);
   categoryRef.current = category;
@@ -209,20 +272,27 @@ export function useBridge(): BridgeSession {
       case TypeString.ClientHoldingScreen:
         setHoldingText(String(message.HoldingScreenText ?? "Look at the TV"));
         setHoldingType(typeof message.HoldingScreenType === "number" ? message.HoldingScreenType : null);
+        setReadyEnabled(false);
         setPhase("holding");
         break;
       case TypeString.RejoiningProfile:
         setRejoining(true);
         setPlayerName(typeof message.Name === "string" ? message.Name : null);
         setSelectedAvatarId(typeof message.AvatarID === "string" ? message.AvatarID : null);
+        setAvatarConfirmed(typeof message.AvatarID === "string");
         setProfileSubmitted(true);
         setPhase("holding");
         break;
       case TypeString.ClientQuizCommand: {
         const action = Number(message.action);
         if (action === QUIZ_ACTION.CONTINUE) setPhase("continue");
-        else if (action === QUIZ_ACTION.READY) setPhase("lobby");
-        else if (action === QUIZ_ACTION.RESET_TO_NAME) {
+        else if (action === QUIZ_ACTION.READY) {
+          // Android shows its start button only after this command. A player still on the
+          // name/avatar screen stays there; the button is ready once they join.
+          setReadyEnabled(true);
+          setPhase((prev) => (prev === "setup" ? "setup" : "lobby"));
+        } else if (action === QUIZ_ACTION.RESET_TO_NAME) {
+          setReadyEnabled(false);
           setProfileSubmitted(false);
           setPhase("setup");
         } else if (action === QUIZ_ACTION.EXIT || action === QUIZ_ACTION.PAUSED || action === QUIZ_ACTION.UNPAUSED) {
@@ -317,7 +387,16 @@ export function useBridge(): BridgeSession {
         break;
       }
       case TypeString.ServerAvatarRequestResponse:
-        if (message.Available === false) {
+        if (message.AvatarID === selectedAvatarRef.current) {
+          if (message.Available === true) {
+            setAvatarConfirmed(true);
+          } else {
+            // Someone else holds this card: never send a profile with it.
+            setAvatarConfirmed(false);
+            setSelectedAvatarId(null);
+            setNotice(`Avatar ${String(message.AvatarID)} is taken. Pick another one.`);
+          }
+        } else if (message.Available === false) {
           setNotice(`Avatar ${String(message.AvatarID)} was not available`);
         }
         break;
@@ -335,6 +414,10 @@ export function useBridge(): BridgeSession {
       setLocalAddress(frame.localAddress);
       setDecades(frame.decades);
       setSelectedAvatarId(frame.selectedAvatarId);
+      setAvatarConfirmed(Boolean(frame.avatarConfirmed));
+      setReadyEnabled(
+        frame.lastScreen?.TypeString === TypeString.ClientQuizCommand && Number(frame.lastScreen.action) === QUIZ_ACTION.READY,
+      );
       setPlayerName(frame.playerName);
       setAvatars(asAvatars(frame.avatars ?? []));
       setLastScreen(frame.lastScreen);
@@ -374,10 +457,18 @@ export function useBridge(): BridgeSession {
           setLocalAddress(state.localAddress);
           setDecades(state.decades);
           if (state.connection === "assigned") {
+            clearJoinTimer();
+            // Next visit (or a page reload after a crash) rejoins this console by itself.
+            const pending = joinPayloadRef.current;
+            if (pending) {
+              rememberJoinCode(pending.code);
+              rememberConsole({ host: pending.consoleHost, port: pending.consolePort ?? 9066 });
+            }
             setJoined(true);
             setPhase((prev) => (prev === "connect" ? "setup" : prev));
           }
           if (state.connection === "closed") {
+            clearJoinTimer();
             setJoined(false);
             setPhase("connect");
           }
@@ -399,9 +490,12 @@ export function useBridge(): BridgeSession {
           const err = frame as unknown as BridgeErrorFrame;
           pushError(err.code, err.detail);
           setNotice((prev) => (prev === ADDING_SLOT_NOTICE ? null : prev));
+          // The bridge makes a new code on every start; a remembered one is then useless.
+          if (err.code === "bad_join_code") forgetJoinCode();
           if (JOIN_REFUSED_CODES.has(err.code)) {
-            setJoined(false);
-            setPhase("connect");
+            // Without this the phone re-sent the same join on every WebSocket reconnect and
+            // stayed on "Connecting…" forever while the real error was overwritten.
+            abandonJoin();
           }
           break;
         }
@@ -418,7 +512,7 @@ export function useBridge(): BridgeSession {
           break;
       }
     },
-    [applySnapshot, applyScreen, pushError],
+    [applySnapshot, applyScreen, pushError, abandonJoin, clearJoinTimer],
   );
 
   const connectSocket = useCallback(() => {
@@ -458,7 +552,10 @@ export function useBridge(): BridgeSession {
       }
     });
     ws.addEventListener("error", () => {
-      pushError("discover_failed", "WebSocket error");
+      // A dropped socket reconnects by itself; never hide a real join/console error behind it.
+      setError((prev) =>
+        prev ?? { code: "socket_error", detail: "Connection to the PC bridge dropped", hint: errorHint("socket_error") },
+      );
     });
   }, [handleFrame, pushError, uid]);
 
@@ -474,9 +571,10 @@ export function useBridge(): BridgeSession {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
+      clearJoinTimer();
       wsRef.current?.close();
     };
-  }, [connectSocket]);
+  }, [connectSocket, clearJoinTimer]);
 
   const send = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
@@ -503,6 +601,8 @@ export function useBridge(): BridgeSession {
     phase,
     avatars,
     selectedAvatarId,
+    avatarConfirmed,
+    readyEnabled,
     playerName,
     lastScreen,
     holdingText,
@@ -536,6 +636,19 @@ export function useBridge(): BridgeSession {
       setError(null);
       joinPayloadRef.current = input;
       setPhase("connect");
+      clearJoinTimer();
+      joinTimer.current = setTimeout(() => {
+        joinTimer.current = null;
+        // Still not assigned: give up so the button works again and say why.
+        if (joinPayloadRef.current !== input) return;
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "bridge.disconnect" }));
+        abandonJoin();
+        pushError(
+          "join_timeout",
+          `No answer from the console at ${input.consoleHost}:${input.consolePort ?? 9066} within ${JOIN_TIMEOUT_MS / 1000} s`,
+        );
+      }, JOIN_TIMEOUT_MS);
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         send({
           type: "bridge.join",
@@ -549,6 +662,7 @@ export function useBridge(): BridgeSession {
       }
     },
     disconnect: () => {
+      clearJoinTimer();
       joinPayloadRef.current = null;
       send({ type: "bridge.disconnect" });
       setJoined(false);
@@ -570,6 +684,7 @@ export function useBridge(): BridgeSession {
       }
       if (message.TypeString === TypeString.ClientRequestAvatar && message.Request === true) {
         setSelectedAvatarId(typeof message.AvatarID === "string" ? message.AvatarID : null);
+        setAvatarConfirmed(false);
       }
       if (message.TypeString === TypeString.ClientCategorySelectOverride) {
         overrideSentRef.current = true;
@@ -588,5 +703,6 @@ export function useBridge(): BridgeSession {
       setProfileSubmitted(true);
       setPhase("lobby");
     },
+    log,
   };
 }
