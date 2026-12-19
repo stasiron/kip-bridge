@@ -21,7 +21,18 @@ const ENDPOINTS = (process.env.KIP_ENDPOINTS ?? "127.0.0.1,127.0.0.2")
   .filter(Boolean);
 
 const sim = await ConsoleSimulator.listen();
+// Never the real WindowsSlotProvisioner here: its AddSlot/RemoveSlots tasks change the PC's
+// addresses, and RemoveSlots would cut every phone out of a game running on the real bridge.
+const noSlots = {
+  available: () => false,
+  addSlot: async () => {
+    throw new Error("the e2e harness never adds host addresses");
+  },
+  removeAll: () => {},
+  lastError: () => undefined,
+};
 const bridge = createBridge({
+  slots: noSlots,
   endpoints: ENDPOINTS,
   joinCode: JOIN_CODE,
   probeIntervalMs: 40,

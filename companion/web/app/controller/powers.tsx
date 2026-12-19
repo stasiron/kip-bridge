@@ -29,7 +29,8 @@ const COMPONENTS: Record<number, (keyof Effects)[]> = {
   5: ["bombles"],
   6: ["nibblers"],
   7: ["gloop"],
-  8: ["disco"],
+  // 8 (POINTS_PARTY) and 1 (BET) only change the score on the console: Android
+  // TriviaAnsweringFragment draws nothing over the answers for them.
   10: ["freeze", "gloop"],
   11: ["freeze", "bombles"],
   12: ["nibblers", "gloop"],

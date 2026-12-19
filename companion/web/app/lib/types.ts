@@ -183,7 +183,7 @@ export const POWER_TYPE_LABELS: Record<number, string> = {
   5: "Bomby",
   6: "Dziobaki",
   7: "Glut",
-  8: "Disco",
+  8: "Disco premia",
   10: "Kupa kłopotów (lód + glut)",
   11: "Kupa kłopotów (lód + bomby)",
   12: "Kupa kłopotów (dziobaki + glut)",
@@ -195,6 +195,28 @@ export const POWER_TYPE_LABELS: Record<number, string> = {
   28: "Skaczące litery",
   29: "Disco Inferno",
 };
+
+/**
+ * What a power does, in one line for the power-pick screen. From Android GameMessages.kt
+ * PowerType and TriviaAnsweringFragment (which ones draw over the answers).
+ */
+export const POWER_TYPE_HINTS: Record<number, string> = {
+  1: "Obstawiasz, że ta osoba odpowie dobrze. Jeśli tak, dostajesz punkty.",
+  4: "Odpowiedzi tej osoby zamarzają: musi stukać, żeby rozbić lód.",
+  5: "Na odpowiedziach tej osoby latają bomby: dotknięcie bomby blokuje ją na chwilę.",
+  6: "Dziobaki zjadają litery w odpowiedziach tej osoby.",
+  7: "Glut zakrywa odpowiedzi tej osoby: musi go zetrzeć palcem.",
+  8: "Dodatkowe punkty w tej rundzie. Działa na wszystkich, nic nie zasłania.",
+  10: "Lód i glut naraz.",
+  11: "Lód i bomby naraz.",
+  12: "Dziobaki i glut naraz.",
+  25: "Twoje punkty liczą się podwójnie, jeśli odpowiesz dobrze.",
+  26: "Znikają dwie złe odpowiedzi.",
+  29: "Kolorowe migające światła nad odpowiedziami tej osoby.",
+};
+
+/** PowerType -1 marks an empty power slot: the console sends it where the player has no power. */
+export const EMPTY_POWER_TYPE = -1;
 
 export type ScreenKind =
   | "connect"

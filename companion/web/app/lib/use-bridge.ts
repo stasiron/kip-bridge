@@ -14,7 +14,14 @@ import {
   TypeString,
   errorHint,
 } from "./types";
-import { forgetJoinCode, getOrCreateDeviceUid, rememberConsole, rememberJoinCode } from "./uid";
+import {
+  forgetActiveSession,
+  forgetJoinCode,
+  getOrCreateDeviceUid,
+  rememberActiveSession,
+  rememberConsole,
+  rememberJoinCode,
+} from "./uid";
 
 export type GamePhase =
   | "connect"
@@ -68,7 +75,12 @@ export interface BridgeSession {
   missingLetter: WireMessage | null;
   matching: WireMessage | null;
   endFact: WireMessage | null;
+  /** The console sent ServerRequestCategorySelectChoice: the door time is over. */
   categoryChoiceEnabled: boolean;
+  /** Door this phone picked in the current category round (position in CategoryChoices). */
+  categoryPick: number | null;
+  /** Pick a door: sent at once, and again when the console asks (Android does both). */
+  pickCategory: (index: number) => void;
   consoles: ConsoleInfo[];
   discovering: boolean;
   error: { code: string; detail: string; hint: string } | null;
@@ -145,7 +157,7 @@ function phaseFromScreen(screen: WireMessage | null, fallback: GamePhase): GameP
   }
 }
 
-const ADDING_SLOT_NOTICE = "Preparing a seat for another phone…";
+const ADDING_SLOT_NOTICE = "Komputer przygotowuje miejsce dla tego telefonu… (do 15 s)";
 /** Join refusals that send the phone back to the connect screen. */
 const JOIN_REFUSED_CODES = new Set([
   "bad_join_code",
@@ -200,6 +212,10 @@ export function useBridge(): BridgeSession {
   const [matching, setMatching] = useState<WireMessage | null>(null);
   const [endFact, setEndFact] = useState<WireMessage | null>(null);
   const [categoryChoiceEnabled, setCategoryChoiceEnabled] = useState(false);
+  const [categoryPick, setCategoryPick] = useState<number | null>(null);
+  const categoryPickRef = useRef<number | null>(null);
+  const phaseRef = useRef<GamePhase>("connect");
+  phaseRef.current = phase;
   const [consoles, setConsoles] = useState<ConsoleInfo[]>([]);
   const [discovering, setDiscovering] = useState(false);
   const [error, setError] = useState<BridgeSession["error"]>(null);
@@ -307,13 +323,29 @@ export function useBridge(): BridgeSession {
         break;
       }
       case TypeString.ServerCategorySelectChoices:
+        // A new round of doors; a repeat inside the same round keeps the door already picked
+        // (Android CategorySelectionFragment keeps selectedDoorIndex across updates).
+        if (phaseRef.current !== "category") {
+          categoryPickRef.current = null;
+          setCategoryPick(null);
+          setCategoryChoiceEnabled(false);
+        }
         setCategory(message);
-        setCategoryChoiceEnabled(false);
         setCategoryOverride(null);
+        phaseRef.current = "category";
         setPhase("category");
         break;
       case TypeString.ServerRequestCategorySelectChoice:
+        // The door time is over. Android answers right away with the door picked during the
+        // countdown (or -1). Here a phone that picked nothing yet may still tap a door: that
+        // late pick is what worked in every game so far, so it stays possible.
         setCategoryChoiceEnabled(true);
+        if (!fromSnapshot && categoryPickRef.current != null) {
+          sendRawRef.current({
+            type: "bridge.command",
+            message: { TypeString: TypeString.ClientCategorySelectChoice, ChosenCategoryIndex: categoryPickRef.current },
+          });
+        }
         break;
       case TypeString.ServerBeginCategorySelectOverride:
         overrideSentRef.current = false;
@@ -468,11 +500,13 @@ export function useBridge(): BridgeSession {
             if (pending) {
               rememberJoinCode(pending.code);
               rememberConsole({ host: pending.consoleHost, port: pending.consolePort ?? 9066 });
+              rememberActiveSession(pending.code);
             }
             setJoined(true);
             setPhase((prev) => (prev === "connect" ? "setup" : prev));
           }
           if (state.connection === "closed") {
+            forgetActiveSession();
             clearJoinTimer();
             setJoined(false);
             setPhase("connect");
@@ -629,6 +663,13 @@ export function useBridge(): BridgeSession {
     matching,
     endFact,
     categoryChoiceEnabled,
+    categoryPick,
+    pickCategory: (index: number) => {
+      if (categoryPickRef.current != null) return;
+      categoryPickRef.current = index;
+      setCategoryPick(index);
+      send({ type: "bridge.command", message: { TypeString: TypeString.ClientCategorySelectChoice, ChosenCategoryIndex: index } });
+    },
     consoles,
     discovering,
     error,
@@ -674,6 +715,7 @@ export function useBridge(): BridgeSession {
       }
     },
     disconnect: () => {
+      forgetActiveSession();
       clearJoinTimer();
       joinPayloadRef.current = null;
       send({ type: "bridge.disconnect" });

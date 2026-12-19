@@ -2,10 +2,12 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fileToJpegBase64, stubPortraitBase64 } from "../lib/portrait";
-import { POWER_TYPE_LABELS, TypeString, type WireMessage } from "../lib/types";
+import { POWER_TYPE_HINTS, POWER_TYPE_LABELS, TypeString, type WireMessage } from "../lib/types";
 import {
+  forgetActiveSession,
   forgetConsole,
   forgetJoinCode,
+  hasActiveSession,
   recalledPlayerName,
   rememberJoinCode,
   rememberPlayerName,
@@ -61,7 +63,9 @@ export function ConnectScreen({ session }: { session: BridgeSession }) {
   const [host, setHost] = useState("");
   const [port, setPort] = useState("9066");
   const autoTried = useRef(false);
-  const autoDiscover = useRef(false);
+  const [rejoining, setRejoining] = useState(false);
+  // Console the player chose in the lobby (host:port); joining waits for "Wejdź do gry".
+  const [chosen, setChosen] = useState<{ host: string; port: number } | null>(null);
   const connecting = session.connection === "probing" || session.connection === "handshaking";
 
   // The QR from the PC opens this page with #k=<code>; after that the code is remembered.
@@ -77,40 +81,50 @@ export function ConnectScreen({ session }: { session: BridgeSession }) {
     session.join({ code, consoleHost, consolePort });
   };
 
-  // Automatic path: the console this phone used last time, else the only console on the Wi-Fi.
+  // A fresh QR scan only opens the lobby: the player picks the console and taps "Wejdź do gry".
+  // The one automatic join is going back into a seat this phone already has in a running game
+  // (page reloaded after the camera, a locked screen or a crash): the bridge reattaches it.
   useEffect(() => {
     if (!codeLoaded || !code || !session.socketOpen || autoTried.current || session.joined || connecting) return;
     autoTried.current = true;
     const saved = savedConsole();
-    if (saved) {
+    if (saved && hasActiveSession(code)) {
+      setRejoining(true);
+      session.log(`rejoin own seat at ${saved.host}:${saved.port}`);
       joinConsole(saved.host, saved.port);
     } else {
-      autoDiscover.current = true;
+      if (saved) setChosen(saved);
       session.discover();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [codeLoaded, code, session.socketOpen, session.joined, connecting]);
 
+  // A refused or failed rejoin falls back to the lobby.
   useEffect(() => {
-    if (!autoDiscover.current || session.discovering) return;
-    if (session.consoles.length === 1 && !connecting && !session.joined && !session.error) {
-      autoDiscover.current = false;
-      const only = session.consoles[0];
-      joinConsole(only.host, only.gamePort || 9066);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.consoles, session.discovering]);
+    if (session.error) setRejoining(false);
+  }, [session.error]);
+
+  // Only one console on the Wi-Fi: mark it, the player still taps "Wejdź do gry".
+  useEffect(() => {
+    if (session.discovering || chosen || session.consoles.length !== 1) return;
+    const only = session.consoles[0];
+    setChosen({ host: only.host, port: only.gamePort || 9066 });
+  }, [session.consoles, session.discovering, chosen]);
 
   const searchAgain = () => {
     session.clearError();
-    autoDiscover.current = false;
     session.discover();
   };
+
+  const chosenConsole = chosen ? session.consoles.find((c) => c.host === chosen.host) : undefined;
+  const chosenName = chosen ? chosenConsole?.hostName || chosen.host : null;
 
   const status = !session.socketOpen
     ? "Łączenie z komputerem…"
     : connecting
-      ? "Łączenie z konsolą…"
+      ? rejoining
+        ? "Wracam do gry…"
+        : "Wchodzę do gry… Konsola odpowiada zwykle w kilka sekund (najdłużej 30 s)."
       : session.discovering
         ? "Szukam konsoli w sieci…"
         : null;
@@ -118,7 +132,14 @@ export function ConnectScreen({ session }: { session: BridgeSession }) {
   return (
     <Shell>
       <p className="text-xs font-semibold uppercase tracking-[0.18em] text-teal-300">Knowledge Is Power</p>
-      <Title>Dołącz do gry</Title>
+      <Title>{code ? "Poczekalnia" : "Dołącz do gry"}</Title>
+      {code && !connecting ? (
+        <ol className="mt-3 list-decimal space-y-1 pl-5 text-base text-slate-200" data-testid="lobby-steps">
+          <li>Włącz grę „Wiedza to potęga” na PlayStation.</li>
+          <li>Stuknij swoją konsolę na liście poniżej.</li>
+          <li>Stuknij „Wejdź do gry”.</li>
+        </ol>
+      ) : null}
 
       {codeLoaded && !code ? (
         <Panel>
@@ -157,28 +178,48 @@ export function ConnectScreen({ session }: { session: BridgeSession }) {
           <p className="text-xs font-semibold uppercase tracking-[0.14em] text-teal-300/90">Konsola</p>
           {session.consoles.length > 0 ? (
             <ul className="space-y-2">
-              {session.consoles.map((console) => (
-                <li key={`${console.host}-${console.hostId}`}>
-                  <button
-                    type="button"
-                    disabled={connecting || !session.socketOpen}
-                    className="w-full border border-slate-600 bg-slate-900 px-3 py-3 text-left disabled:opacity-50"
-                    onClick={() => joinConsole(console.host, console.gamePort || 9066)}
-                  >
-                    <span className="block font-semibold text-cyan-50">{console.hostName || console.host}</span>
-                    <span className="mt-1 block font-mono text-xs text-slate-400">
-                      {console.host}
-                      {console.awake ? "" : " · uśpiona"}
-                    </span>
-                  </button>
-                </li>
-              ))}
+              {session.consoles.map((console) => {
+                const isChosen = chosen?.host === console.host;
+                return (
+                  <li key={`${console.host}-${console.hostId}`}>
+                    <button
+                      type="button"
+                      data-testid={`console-${console.host}`}
+                      aria-pressed={isChosen}
+                      disabled={connecting || !session.socketOpen}
+                      className={`w-full border px-3 py-3 text-left disabled:opacity-50 ${
+                        isChosen ? "border-teal-300 bg-teal-500/20" : "border-slate-600 bg-slate-900"
+                      }`}
+                      onClick={() => setChosen({ host: console.host, port: console.gamePort || 9066 })}
+                    >
+                      <span className="block font-semibold text-cyan-50">
+                        {isChosen ? "✓ " : ""}
+                        {console.hostName || console.host}
+                      </span>
+                      <span className="mt-1 block font-mono text-xs text-slate-400">
+                        {console.host}
+                        {console.awake ? "" : " · uśpiona"}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           ) : !session.discovering ? (
             <p className="text-sm text-slate-400">
-              Włącz grę na PlayStation i stuknij „Szukaj konsoli”. Telefon, komputer i konsola muszą być w tej samej sieci Wi-Fi.
+              {chosen
+                ? `Nie widzę teraz konsol w sieci. Możesz wejść do ostatnio używanej (${chosen.host}) albo szukać jeszcze raz.`
+                : "Włącz grę na PlayStation i stuknij „Szukaj konsoli”. Telefon, komputer i konsola muszą być w tej samej sieci Wi-Fi."}
             </p>
           ) : null}
+          <Button
+            data-testid="enter-game"
+            disabled={!chosen || connecting || !session.socketOpen}
+            onClick={() => chosen && joinConsole(chosen.host, chosen.port)}
+          >
+            {connecting ? "Wchodzę…" : chosenName ? `Wejdź do gry (${chosenName})` : "Wejdź do gry"}
+          </Button>
+          {!chosen && !connecting ? <p className="text-sm text-slate-400">Najpierw stuknij konsolę na liście.</p> : null}
           <Button variant="secondary" onClick={searchAgain} disabled={session.discovering || connecting || !session.socketOpen}>
             {session.discovering ? "Szukam…" : "Szukaj konsoli"}
           </Button>
@@ -232,6 +273,8 @@ export function ConnectScreen({ session }: { session: BridgeSession }) {
             onClick={() => {
               forgetJoinCode();
               forgetConsole();
+              forgetActiveSession();
+              setChosen(null);
               setCode("");
               autoTried.current = false;
             }}
@@ -465,26 +508,35 @@ export function ContinueScreen({ session }: { session: BridgeSession }) {
 
 export function CategoryScreen({ session }: { session: BridgeSession }) {
   const choices = (session.category?.CategoryChoices as { DisplayText: string; DoorIndex: number }[] | undefined) ?? [];
-  const header = String(session.category?.HeaderText ?? "Pick a category");
-  const enabled = session.categoryChoiceEnabled;
-  const [picked, setPicked] = useState<number | null>(null);
+  const header = typeof session.category?.HeaderText === "string" ? session.category.HeaderText : null;
+  const picked = session.categoryPick;
+  const timeUp = session.categoryChoiceEnabled;
 
   return (
     <Shell accent={tintCss(session.category)}>
-      <Title>Category</Title>
-      <Sub>{header}</Sub>
-      {!enabled ? <p className="mt-2 text-sm text-amber-200">Waiting for console to request a choice…</p> : null}
+      <Title>Wybierz drzwi</Title>
+      <Sub>{header ?? "Stuknij kategorię, którą chcesz. Możesz od razu, nie czekaj na koniec czasu."}</Sub>
+      {picked != null ? (
+        <p className="mt-2 text-sm text-teal-200" data-testid="category-picked">
+          Wybrane: „{choices[picked]?.DisplayText ?? `drzwi ${picked + 1}`}”. Patrz na telewizor.
+        </p>
+      ) : timeUp ? (
+        <p className="mt-2 text-sm text-amber-200">Czas minął, ale jeszcze możesz stuknąć drzwi.</p>
+      ) : null}
       <AnswerGrid
+        // Doors work from the moment they show, like Android CategorySelectionFragment
+        // (selectionEnabled starts true); the console's request only ends the time.
         // The console wants the position in CategoryChoices (0..3), like CategorySelectionFragment
         // sends; DoorIndex is a different number (seen up to 8) and crashes the game (CE-34878-0).
         answers={choices.map((c, index) => ({ id: index, label: c.DisplayText }))}
-        disabled={!enabled || picked != null}
+        disabled={picked != null}
         selected={picked}
         onSelect={(id) => {
           const index = Number(id);
-          setPicked(index);
-          session.log(`category picked: #${index} "${choices[index]?.DisplayText}" (door ${choices[index]?.DoorIndex})`);
-          session.command({ TypeString: TypeString.ClientCategorySelectChoice, ChosenCategoryIndex: index });
+          session.log(
+            `category picked: #${index} "${choices[index]?.DisplayText}" (door ${choices[index]?.DoorIndex}, ${timeUp ? "after" : "before"} the console's request)`,
+          );
+          session.pickCategory(index);
         }}
       />
     </Shell>
@@ -698,9 +750,20 @@ export function PowerPlayScreen({ session }: { session: BridgeSession }) {
   return (
     <Shell>
       <Title>Wybierz moc</Title>
-      <Sub>Wybierz, czym chcesz utrudnić życie innym.</Sub>
+      <Sub>Stuknij moc, potem wybierz, na kogo. Działa w następnym pytaniu.</Sub>
       <div className="mt-4 grid gap-2">
-        {plays.map((play) => (
+        {plays.map((play) =>
+          play.PowerType < 0 ? (
+            // PowerType -1 (PowerTarget -1, no targets): an empty slot. Nothing to pick there.
+            <div
+              key={play.DisplayIndex}
+              data-testid={`power-empty-${play.DisplayIndex}`}
+              className="min-h-14 border border-dashed border-slate-700 px-4 py-3 text-left text-slate-500"
+            >
+              <span className="font-semibold">Puste miejsce</span>
+              <span className="mt-1 block text-xs">Tu nie masz mocy w tej rundzie.</span>
+            </div>
+          ) : (
           <button
             key={play.DisplayIndex}
             type="button"
@@ -715,11 +778,15 @@ export function PowerPlayScreen({ session }: { session: BridgeSession }) {
             }`}
           >
             <span className="font-semibold">{POWER_TYPE_LABELS[play.PowerType] ?? `Moc ${play.PowerType}`}</span>
+            {POWER_TYPE_HINTS[play.PowerType] ? (
+              <span className="mt-1 block text-sm text-slate-300">{POWER_TYPE_HINTS[play.PowerType]}</span>
+            ) : null}
             <span className="mt-1 block text-xs text-slate-400">
               {play.TargetCount > 1 ? "Na wszystkich" : play.TargetCount === 1 ? "Na jedną osobę" : "Działa od razu"}
             </span>
           </button>
-        ))}
+          ),
+        )}
       </div>
       {mode === "everyone" && selected && !sent ? (
         <Panel>

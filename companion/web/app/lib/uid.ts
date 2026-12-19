@@ -96,6 +96,42 @@ export function forgetConsole(): void {
   }
 }
 
+const ACTIVE_KEY = "kip.activeSession";
+/** A seat older than this is not rejoined by itself: the game is surely over by then. */
+const ACTIVE_MAX_AGE_MS = 4 * 60 * 60 * 1000;
+
+/**
+ * This phone has a seat in a running game (set when the console assigns one). A page that
+ * reloads after the camera, a locked screen or a crash goes straight back into that seat;
+ * a fresh QR scan without one waits in the lobby until the player picks a console.
+ */
+export function rememberActiveSession(code: string): void {
+  try {
+    localStorage.setItem(ACTIVE_KEY, JSON.stringify({ code, at: Date.now() }));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function hasActiveSession(code: string): boolean {
+  try {
+    const raw = localStorage.getItem(ACTIVE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { code?: unknown; at?: unknown };
+    return parsed.code === code && typeof parsed.at === "number" && Date.now() - parsed.at < ACTIVE_MAX_AGE_MS;
+  } catch {
+    return false;
+  }
+}
+
+export function forgetActiveSession(): void {
+  try {
+    localStorage.removeItem(ACTIVE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
 export function rememberPlayerName(name: string): void {
   try {
     localStorage.setItem("kip.playerName", name);
