@@ -7,8 +7,17 @@ import { qrAscii, qrMatrix } from "./qr.ts";
 import { createBridge } from "./server.ts";
 import { explainListenError, listenBridge } from "./startup.ts";
 import { PLAYLINK_CLIENT_PORT } from "./config.ts";
+import { renderHostPage } from "./host-page.ts";
+import { bridgeStatus } from "./status.ts";
 
 const JOIN = "ABCD2345";
+
+test("host page warns to plug in the charger only while energy saver is on", () => {
+  const base = { joinCode: JOIN, urls: ["http://192.168.1.20:8787/#k=ABCD2345"], status: bridgeStatus() };
+  assert.match(renderHostPage({ ...base, energySaver: true }), /id="energySaver"[\s\S]*Podłącz ładowarkę/);
+  assert.doesNotMatch(renderHostPage({ ...base, energySaver: false }), /id="energySaver"/);
+  assert.doesNotMatch(renderHostPage({ ...base, energySaver: null }), /id="energySaver"/);
+});
 
 test("loopback check ignores the IPv4-mapped prefix", () => {
   assert.equal(isLoopbackAddress("127.0.0.1"), true);

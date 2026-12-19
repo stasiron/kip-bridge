@@ -8,6 +8,8 @@ export interface HostPageInput {
   status: BridgeStatus;
   /** Folder with the daily log files, shown for bug reports. */
   logDir?: string | null;
+  /** Windows energy saver: when on, extra phones cannot get a seat. */
+  energySaver?: boolean | null;
 }
 
 function escapeHtml(value: string): string {
@@ -83,6 +85,14 @@ export function renderHostPage(input: HostPageInput): string {
 <body>
   <main>
     <p class="small">Knowledge Is Power</p>
+    ${
+      input.energySaver
+        ? `<section class="warn" id="energySaver">
+      <h2>Podłącz ładowarkę</h2>
+      <p>Windows ma włączony tryb oszczędzania energii. W tym trybie dołączy tylko jeden telefon: kolejne nie dostaną miejsca. Podłącz ładowarkę (albo wyłącz oszczędzanie energii) i odśwież tę stronę.</p>
+    </section>`
+        : ""
+    }
     <h1>Zeskanuj kod telefonem</h1>
     <p class="lead">Otwórz aparat w telefonie i nakieruj go na kod. Telefon sam znajdzie konsolę.</p>
     <div class="qrcards">${qrBlock}</div>

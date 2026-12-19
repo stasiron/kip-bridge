@@ -224,7 +224,8 @@ export function errorHint(code: string): string {
     no_lan_address: "Bridge has no usable LAN address.",
     endpoint_exhausted: "The bridge supports at most 6 players, and all 6 seats are taken.",
     slots_unavailable: "More phones need the bridge installed with KIP-Bridge-Setup.exe.",
-    slot_add_failed: "The bridge could not add a seat for another phone.",
+    slot_add_failed:
+      "Komputer nie dodał miejsca dla kolejnego telefonu. Jeśli laptop jest na baterii, podłącz ładowarkę (tryb oszczędzania energii to blokuje) i stuknij konsolę ponownie.",
     udp_bind_failed: "UDP 9060 is already taken on that address.",
     connect_timeout:
       "Konsola nie odpowiedziała. Jeśli ten telefon przed chwilą grał, konsola mogła jeszcze nie zauważyć, że wyszedł: odczekaj minutę i stuknij konsolę ponownie.",

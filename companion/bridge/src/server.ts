@@ -15,7 +15,8 @@ import { bridgeStatus, type BridgeStatus } from "./status.ts";
 import { contentType, resolveStatic } from "./static-files.ts";
 import { UpdateManager } from "./update/manager.ts";
 import { resolveWebRoot } from "./web-root.ts";
-import { currentLogDir, logLine } from "./logger.ts";
+import { currentLogDir, logLine, logWarn } from "./logger.ts";
+import { ENERGY_SAVER_HINT, energySaverOn, lastKnownEnergySaver } from "./energy-saver.ts";
 
 const PORTRAIT_LIMIT = 400_000;
 const JOIN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -77,6 +78,9 @@ export function createJoinCode(): string {
 export function createBridge(options: BridgeOptions = {}): BridgeHandle {
   const fixedEndpoints = options.endpoints;
   const slots = options.slots ?? new WindowsSlotProvisioner();
+  // Only the real Windows provisioner depends on the scheduled task that energy saver holds back.
+  const checkEnergySaver = !options.slots;
+  if (checkEnergySaver) void energySaverOn();
   const pool = new EndpointPool(fixedEndpoints ?? lanIpv4Endpoints());
   const webOut = options.webRoot ?? resolveWebRoot();
   const joinCode = options.joinCode ?? createJoinCode();
@@ -146,6 +150,7 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
         urls: lanIpv4Addresses().map((address) => phoneUrl(address, port, joinCode)),
         status: status(),
         logDir: currentLogDir(),
+        energySaver: checkEnergySaver ? lastKnownEnergySaver() : null,
       });
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
@@ -424,10 +429,14 @@ export function createBridge(options: BridgeOptions = {}): BridgeHandle {
       if (Date.now() >= deadline) break;
       await sleep(options.slotPollMs ?? 500);
     }
+    const saver = checkEnergySaver ? await energySaverOn() : null;
+    const detail = slots.lastError() ?? (saver ? ENERGY_SAVER_HINT : "no new host address appeared on the console's network");
+    // "error" keeps it in the bledy-*.log problem file as well.
+    if (saver) logWarn("playlink", `slot error: no seat added while Windows energy saver is on. ${ENERGY_SAVER_HINT}`);
     send(ws, {
       type: "bridge.error",
       code: "slot_add_failed",
-      detail: slots.lastError() ?? "no new host address appeared on the console's network",
+      detail,
     });
     return null;
   }
